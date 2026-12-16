@@ -4,6 +4,31 @@ package org.ownersss.tgws.core
 internal class CfPreference(private val config: EngineConfig, private val clock: () -> Long = ::elapsedMs) {
     @Volatile private var preferPlainUntil = Long.MIN_VALUE
     fun tlsFirst() = !config.disableSecure && (config.cfTlsOnly || clock() >= preferPlainUntil)
+    // A single user domain may still be cooling down after a previous timeout.
+    // Only automatic mode can try its other port.
+    fun initialTls(single: Boolean, secureAvailable: Boolean, plainAvailable: Boolean): Boolean {
+        val first = tlsFirst()
+        val available = if (first) secureAvailable else plainAvailable
+        return if (single && !available) tls(first, 1) else first
+    }
+
+    suspend fun worker(attempt: suspend (tls: Boolean, failure: (WsFailure) -> Unit) -> WsLink?,
+                       failed: (WsFailure) -> Unit): WsLink? {
+        val first = tlsFirst()
+        for (index in 0..1) {
+            val secure = tls(first, index)
+            var failure: WsFailure? = null
+            attempt(secure) { failure = it }?.let {
+                success(secure)
+                return it
+            }
+            val error = failure ?: return null // Network reset or deadline reached.
+            if (index == 0 && error.error is java.net.SocketTimeoutException && tls(first, 1) != first) continue
+            failed(error)
+            break
+        }
+        return null
+    }
     fun tls(first: Boolean, timeouts: Int) = when {
         config.cfTlsOnly -> true
         config.disableSecure -> false

@@ -3,6 +3,8 @@ package org.ownersss.tgws.core
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -27,7 +29,7 @@ internal class WsRoutes(
             dispatcher.maxRequestsPerHost = 32
         }
     private val limits = WorkerLimits()
-    private val workers = options.workerDomains.distinct()
+    private val workers = options.effectiveWorkerDomains.distinct()
     private val poolSize = options.poolSize
     @Volatile private var network: Network? = Network()
 
@@ -36,15 +38,21 @@ internal class WsRoutes(
         val balancer = Balancer()
         val plainBalancer = Balancer()
         val preference = CfPreference(options)
+        val workerPreference = CfPreference(options)
         val retryAt = ConcurrentHashMap<String, Long>()
         private val pools = mutableMapOf<String, WsPool>()
+        // Each warm-up can race two handshakes. Keep dispatcher slots available
+        // for foreground connections even with all six DCs at the largest size.
+        private val warmups = Semaphore(8)
         private val pending = mutableSetOf<WsLink>()
         val active get() = network === this && scope.isActive
 
         @Synchronized fun pool(key: String, worker: Boolean, connect: suspend () -> WsLink?): WsPool? {
             if (!active || target != null || poolSize == 0) return null
             return pools.getOrPut(key) {
-                WsPool(scope, if (worker) 1 else poolSize, if (worker) 100_000 else 120_000, connect = connect)
+                WsPool(scope, if (worker) 1 else poolSize, if (worker) 100_000 else 120_000) {
+                    warmups.withPermit { if (active) connect() else null }
+                }
             }
         }
 
@@ -180,15 +188,19 @@ internal class WsRoutes(
         val deadline = elapsedMs() + if (warming) 8_000L else 6_000L
         for (name in limits.available(workers)) {
             if (!net.active) return null
-            val remaining = deadline - elapsedMs()
-            if (remaining <= 0L) return null
-            val url = HttpUrl.Builder().scheme(if (options.disableSecure) "http" else "https")
-                .host(name).addPathSegment("apiws")
-                .addQueryParameter("dst", dst).addQueryParameter("dc", dc.toString()).build()
-            net.dial(url.toString(), minOf(remaining, 4_000L)) {
+            if (deadline <= elapsedMs()) return null
+            val link = net.workerPreference.worker(attempt = dial@{ tls, failed ->
+                val remaining = deadline - elapsedMs()
+                if (remaining <= 0L || !net.active) return@dial null
+                val url = HttpUrl.Builder().scheme(if (tls) "https" else "http")
+                    .host(name).addPathSegment("apiws")
+                    .addQueryParameter("dst", dst).addQueryParameter("dc", dc.toString()).build()
+                net.dial(url.toString(), minOf(remaining, 4_000L), failed = failed)
+            }) {
                 limits.failed(name, it.status)
                 if (!warming) log("DC$dc · Worker: ${it.status?.let { code -> "HTTP $code" } ?: webSocketFailure(it.error)}")
-            }?.let { return it }
+            }
+            if (link != null) return link
         }
         return null
     }
@@ -208,10 +220,10 @@ internal class WsRoutes(
         if (target != null || !options.fallbackCfproxy) return null
         val timeouts = longArrayOf(3_000, 3_000, 5_000, 5_000, 10_000)
         val deadline = elapsedMs() + 12_000
-        val first = net.preference.tlsFirst()
         val names = domains()
         val secure = net.balancer.candidates(dc, names).iterator()
         val plain = net.plainBalancer.candidates(dc, names).iterator()
+        val first = net.preference.initialTls(names.size == 1, secure.hasNext(), plain.hasNext())
         var timeoutCount = 0
         while (timeoutCount < timeouts.size) {
             val tls = net.preference.tls(first, timeoutCount)

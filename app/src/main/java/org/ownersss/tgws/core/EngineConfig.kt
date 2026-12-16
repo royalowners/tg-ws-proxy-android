@@ -21,8 +21,13 @@ data class EngineConfig(
     val proxyProtocol: Boolean = false,
     val verbose: Boolean = false,
     val logMaxMb: Int = 0,
-    val logBackups: Int = 1
+    val logBackups: Int = 1,
+    val cfDomainsEnabled: Boolean = true,
+    val workerDomainsEnabled: Boolean = true
 ) {
+    val effectiveCfDomains get() = if (cfDomainsEnabled) cfDomains else emptyList()
+    val effectiveWorkerDomains get() = if (workerDomainsEnabled) workerDomains else emptyList()
+
     init {
         require(!(disableSecure && cfTlsOnly))
         require(poolSize in 0..16 && bufferKb in 8..4096)

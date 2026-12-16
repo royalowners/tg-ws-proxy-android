@@ -13,10 +13,10 @@ internal class DomainDirectory(
     private val log: (String) -> Unit,
     private val url: String = SOURCE
 ) : Closeable {
-    private val auto = config.fallbackCfproxy && !config.forceTestDc && config.cfDomains.isEmpty()
+    private val auto = config.fallbackCfproxy && !config.forceTestDc && config.effectiveCfDomains.isEmpty()
     @Volatile private var current = when {
         !config.fallbackCfproxy || config.forceTestDc -> emptyList()
-        !auto -> config.cfDomains.toList()
+        !auto -> config.effectiveCfDomains.toList()
         else -> javaClass.getResourceAsStream("/flowseal-domains.txt")
             ?.bufferedReader()?.use { parse(it.readText()) }.orEmpty()
     }

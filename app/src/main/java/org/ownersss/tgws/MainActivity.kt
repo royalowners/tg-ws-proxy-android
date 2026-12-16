@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
         restart = controller::restart,
         stop = controller::stop,
         save = controller::save,
+        saveEngine = controller::saveEngine,
         setDark = controller::setDark,
         clearLogs = controller::clearLogs,
         setMode = controller::setMode,

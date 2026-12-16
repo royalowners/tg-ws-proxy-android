@@ -13,6 +13,70 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RoutingTest {
+    @Test fun domainSwitchesPreserveSavedListsAndRespectIndependentFallbacks() = runBlocking {
+        val saved = EngineConfig(cfDomains = listOf("private.com"), workerDomains = listOf("worker.org"))
+        val disabled = saved.copy(cfDomainsEnabled = false, workerDomainsEnabled = false)
+        assertEquals(saved.cfDomains, disabled.cfDomains)
+        assertEquals(saved.workerDomains, disabled.workerDomains)
+        DomainDirectory(disabled, {}).use {
+            assertTrue(it.domains().size >= 3)
+            assertFalse("private.com" in it.domains())
+        }
+        WsRoutes(disabled, this, {}, { emptyList() }, {}).use {
+            assertNull(it.worker(2, DC_DEFAULT_IPS.getValue(2), false))
+        }
+        val workersOnly = saved.copy(fallbackCfproxy = false)
+        DomainDirectory(workersOnly, {}).use { assertTrue(it.domains().isEmpty()) }
+        assertEquals(saved.workerDomains, workersOnly.effectiveWorkerDomains)
+    }
+
+    @Test fun singleCfDomainCanUseOtherPortDuringTimeoutCooldown() {
+        val automatic = CfPreference(EngineConfig())
+        assertFalse(automatic.initialTls(true, false, true))
+        assertTrue(automatic.initialTls(false, false, true))
+        automatic.success(false)
+        assertTrue(automatic.initialTls(true, true, false))
+        assertTrue(CfPreference(EngineConfig(cfTlsOnly = true)).initialTls(true, false, true))
+        assertFalse(CfPreference(EngineConfig(disableSecure = true)).initialTls(true, true, false))
+    }
+
+    @Test fun workerOnlySwitchesPortOnTimeoutInAutomaticMode() = runBlocking {
+        val timeout = WsFailure(null, java.net.SocketTimeoutException())
+        val quota = WsFailure(429, java.io.IOException())
+        suspend fun checkAttempts(config: EngineConfig, failure: WsFailure, expected: List<Boolean>) {
+            val attempts = mutableListOf<Boolean>()
+            val failures = mutableListOf<WsFailure>()
+            val result = CfPreference(config).worker({ tls, report ->
+                attempts.add(tls)
+                report(failure)
+                null
+            }) { failures.add(it) }
+            assertNull(result)
+            assertEquals(expected, attempts)
+            assertEquals(listOf(failure), failures)
+        }
+        checkAttempts(EngineConfig(), timeout, listOf(true, false))
+        checkAttempts(EngineConfig(), quota, listOf(true))
+        checkAttempts(EngineConfig(cfTlsOnly = true), timeout, listOf(true))
+        checkAttempts(EngineConfig(disableSecure = true), timeout, listOf(false))
+    }
+
+    @Test fun workerSuccessIsRememberedIndependentlyAndExpires() = runBlocking {
+        var now = 0L
+        val preference = CfPreference(EngineConfig()) { now }
+        val link = WsLink()
+        val result = preference.worker({ tls, report ->
+            if (tls) {
+                report(WsFailure(null, java.net.SocketTimeoutException()))
+                null
+            } else link
+        }) { fail() }
+        assertSame(link, result)
+        assertFalse(preference.tlsFirst())
+        now = 30_000L
+        assertTrue(preference.tlsFirst())
+    }
+
     @Test fun cfPreferenceExpiresAndExplicitPolicyAlwaysWins() {
         var now = 0L
         val automatic = CfPreference(EngineConfig()) { now }

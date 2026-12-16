@@ -27,6 +27,7 @@ internal class WsLink : WebSocketListener(), Closeable {
     private var receiver: ((ByteArray) -> Unit)? = null
     private var disconnected: (() -> Unit)? = null
     val ready: Boolean get() = !ended && opened.isCompleted
+    val secure: Boolean get() = socket?.request()?.isHttps == true
 
     suspend fun open(client: OkHttpClient, request: Request, timeout: Long) {
         val dialer = client.newBuilder().connectTimeout(timeout, TimeUnit.MILLISECONDS)

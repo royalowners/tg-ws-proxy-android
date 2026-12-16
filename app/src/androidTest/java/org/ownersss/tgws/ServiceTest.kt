@@ -5,6 +5,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.*
 import org.ownersss.tgws.service.ProxyController
+import org.ownersss.tgws.service.EngineSettings
+import kotlinx.coroutines.runBlocking
 import java.net.ServerSocket
 import java.net.InetAddress
 import java.net.Socket
@@ -15,6 +17,26 @@ class ServiceTest {
     private val state get() = proxy.state.value
     private fun waitFor(predicate: () -> Boolean) = activity.waitUntil(15000, predicate)
     private fun listener() = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+
+    @Test fun engineEditsAreAppliedAtStartAndLockedWhileRunning() {
+        waitFor { state.secret.isNotEmpty() }
+        val original = state.engine
+        val config = original.copy(poolSize = 0, fakeTlsDomain = "test.example.org")
+        try {
+            assertNull(runBlocking { proxy.saveEngine(config) })
+            assertEquals(config, EngineSettings.read(activity.activity.filesDir))
+            proxy.start()
+            waitFor { state.link.isNotEmpty() }
+            assertEquals(config.fakeTlsDomain, state.fakeTlsDomain)
+            assertNotNull(runBlocking { proxy.saveEngine(original) })
+            assertEquals(config, EngineSettings.read(activity.activity.filesDir))
+        } finally {
+            proxy.stop()
+            waitFor { state.status == Status.STOPPED || state.status == Status.ERROR }
+            assertNull(runBlocking { proxy.saveEngine(original) })
+            assertEquals(original, EngineSettings.read(activity.activity.filesDir))
+        }
+    }
 
     @Test fun liveThroughAndroidService() {
         val args = androidx.test.platform.app.InstrumentationRegistry.getArguments()

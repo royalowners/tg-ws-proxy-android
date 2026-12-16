@@ -18,6 +18,23 @@ class ProxyAppTest {
         compose.onNodeWithText(label).performScrollTo().performClick()
     }
 
+    @Test fun advancedDraftValidatesAndApplies() {
+        var saved = initial.engine
+        compose.setContent { ProxyApp(initial, Actions(saveEngine = { saved = it; null })) }
+        compose.onNodeWithText("Настройки").performClick()
+        click("Расширенные настройки")
+        click("Пул соединений")
+        compose.onNode(hasSetTextAction()).performTextReplacement("17")
+        compose.onNodeWithText("Готово").performClick()
+        compose.onNodeWithText("Проверьте значение", substring = true).assertExists()
+        compose.onNode(hasSetTextAction()).performTextReplacement("3")
+        compose.onNodeWithText("Готово").performClick()
+        compose.onNodeWithText("Сохранить").performClick()
+        compose.runOnIdle { assertEquals(3, saved.poolSize) }
+        compose.onNodeWithText("Расширенные настройки").assertExists()
+        compose.onNodeWithText("Диагностика").assertDoesNotExist()
+    }
+
     @Test fun startWaitsForSettings() {
         compose.setContent { ProxyApp(AppState(), Actions()) }
         compose.onNodeWithText("Запустить").assertIsNotEnabled()

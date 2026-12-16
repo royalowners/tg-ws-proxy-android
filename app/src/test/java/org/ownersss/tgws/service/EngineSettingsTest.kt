@@ -10,6 +10,24 @@ import java.io.File
 class EngineSettingsTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun trayImportOnlyCopiesNetworkAndLogOptions() {
+        val input = """{"dc_ip":["2:149.154.167.220"],"buf_kb":64,"secret":"keep-private",
+            "host":"0.0.0.0","port":8888,"h2":false,"cfproxy_worker_enabled":false,
+            "cfproxy_worker_domain":["demo.example.com"],"log_max_mb":1.5}"""
+        assertThrows(InvalidEngineSettings::class.java) { EngineSettings.parse(input) }
+        val config = EngineSettings.decode(input.byteInputStream(), allowTray = true)
+        assertEquals(EngineConfig(dcRedirects = mapOf(2 to "149.154.167.220"), bufferKb = 64,
+            h2Media = false, workerDomainsEnabled = false, workerDomains = listOf("demo.example.com"),
+            logMaxMb = 2), config)
+        assertTrue(config.effectiveWorkerDomains.isEmpty())
+        val exported = EngineSettings.encode(config)
+        assertFalse(exported.contains("keep-private"))
+        assertEquals(config, EngineSettings.parse(exported))
+        assertThrows(InvalidEngineSettings::class.java) {
+            EngineSettings.parse(input.replace("149.154", "999.154"), allowTray = true)
+        }
+    }
+
     @Test fun missingOrEmptyConfigPreservesDefaults() {
         assertEquals(EngineConfig(), EngineSettings.read(folder.root))
         assertEquals(EngineConfig(), EngineSettings.parse("{}"))
@@ -40,6 +58,34 @@ class EngineSettingsTest {
         assertFalse(cfg.fallbackCfproxy || cfg.h2Media)
         assertEquals(2, cfg.logMaxMb)
         assertEquals(0, cfg.logBackups)
+        assertEquals(cfg, EngineSettings.parse(EngineSettings.encode(cfg)))
+    }
+
+    @Test fun writesValidatedConfigAndKeepsLastGoodFileOnError() {
+        val config = EngineConfig(
+            dcRedirects = emptyMap(), poolSize = 16, bufferKb = 4096,
+            cfDomains = listOf("a.example.org"), workerDomains = listOf("worker.example.org"),
+            cfTlsOnly = true, verbose = true, logMaxMb = 64, logBackups = 5
+        )
+        val saved = EngineSettings.save(folder.root, config.copy(cfDomains = listOf("A.Example.org", "a.example.org")))
+        assertEquals(config, saved)
+        assertEquals(saved, EngineSettings.read(folder.root))
+        val encoded = EngineSettings.encode(config)
+        assertFalse(encoded.contains("secret"))
+        assertFalse(encoded.contains("port"))
+        assertEquals(config, EngineSettings.decode(("\uFEFF" + encoded).byteInputStream()))
+        assertThrows(InvalidEngineSettings::class.java) {
+            EngineSettings.save(folder.root, config.copy(fakeTlsDomain = "https://invalid"))
+        }
+        assertEquals(config, EngineSettings.read(folder.root))
+        assertEquals(listOf("engine.json"), folder.root.list()?.toList())
+    }
+
+    @Test fun boundsReadsEvenWhenContentProviderDoesNotReportLength() {
+        val input = ("{}" + " ".repeat(100000)).byteInputStream()
+        assertThrows(InvalidEngineSettings::class.java) { EngineSettings.decode(input) }
+        assertEquals(100002 - 65537, input.available())
+        assertThrows(InvalidEngineSettings::class.java) { EngineSettings.parse("{}\u0000{}") }
     }
 
     @Test fun rejectsInvalidConfigWithoutExposingValues() {

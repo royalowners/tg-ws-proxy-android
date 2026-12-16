@@ -1,6 +1,7 @@
 package org.ownersss.tgws
 
 import java.security.SecureRandom
+import org.ownersss.tgws.core.EngineConfig
 import org.ownersss.tgws.update.UpdateState
 
 enum class Status { STOPPED, STARTING, RUNNING, OFFLINE, STOPPING, ERROR }
@@ -22,7 +23,8 @@ data class AppState(
     val palette: Palette = Palette.MINT,
     val motion: Boolean = true,
     val autoUpdate: Boolean = false,
-    val update: UpdateState = UpdateState.Idle
+    val update: UpdateState = UpdateState.Idle,
+    val engine: EngineConfig = EngineConfig()
 ) {
     val link: String
         get() {
@@ -58,5 +60,6 @@ data class Actions(
     val setAutoUpdate: (Boolean) -> Unit = {},
     val downloadUpdate: () -> Unit = {},
     val checkUpdates: () -> Unit = {},
-    val openProject: () -> Unit = {}
+    val openProject: () -> Unit = {},
+    val saveEngine: suspend (EngineConfig) -> String? = { null }
 )

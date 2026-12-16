@@ -6,7 +6,9 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +20,7 @@ import org.ownersss.tgws.AppState
 import org.ownersss.tgws.Palette
 import org.ownersss.tgws.ProxyMode
 import org.ownersss.tgws.Status
+import org.ownersss.tgws.core.EngineConfig
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -41,10 +44,17 @@ object ProxyController {
         diagnostics = DiagnosticLog(app.filesDir, scope)
         configure {
             val saved = settings.load()
+            val config = try {
+                withContext(Dispatchers.IO) { EngineSettings.read(app.filesDir) }
+            } catch (e: InvalidEngineSettings) {
+                log(e.message ?: "Проверьте engine.json")
+                EngineConfig()
+            }
             mutable.update {
                 it.copy(
                     port = saved.port, secret = saved.secret, dark = saved.dark, mode = saved.mode,
-                    palette = saved.palette, motion = saved.motion
+                    palette = saved.palette, motion = saved.motion, engine = config,
+                    fakeTlsDomain = config.fakeTlsDomain
                 )
             }
         }
@@ -52,6 +62,27 @@ object ProxyController {
 
     // Both an explicit launch and a sticky service recreation must see committed settings.
     internal suspend fun configuration() = settingsLock.withLock { state.value }
+
+    suspend fun saveEngine(config: EngineConfig): String? = settingsLock.withLock {
+        if (!state.value.idle) return@withLock "Сначала остановите прокси"
+        // A rotation must not leave the UI and the committed file out of sync.
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            try {
+                val applied = withContext(Dispatchers.IO) { EngineSettings.save(app.filesDir, config) }
+                configureLog(applied.logMaxMb, applied.logBackups)
+                mutable.update {
+                    val updated = it.copy(engine = applied, fakeTlsDomain = applied.fakeTlsDomain)
+                    if (updated.idle) updated.closed() else updated
+                }
+                log("Расширенные настройки сохранены")
+                null
+            } catch (e: InvalidEngineSettings) {
+                e.message ?: "Проверьте настройки"
+            } catch (_: Exception) {
+                "Не удалось сохранить engine.json"
+            }
+        }
+    }
 
     private fun configure(action: suspend () -> Unit) {
         scope.launch {

@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.*
@@ -62,7 +63,7 @@ import org.ownersss.tgws.service.normalizeSecret
 private val bounce = CubicBezierEasing(.22f, 1.42f, .34f, 1f)
 
 @Composable
-internal fun SettingsScreen(state: AppState, actions: Actions, home: () -> Unit) {
+internal fun SettingsScreen(state: AppState, actions: Actions, advanced: Boolean, showAdvanced: (Boolean) -> Unit, home: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val editable = state.idle && (state.secret.isNotEmpty() || state.status == Status.ERROR)
     var port by rememberSaveable(state.port, editable) { mutableStateOf(state.port.toString()) }
@@ -74,10 +75,16 @@ internal fun SettingsScreen(state: AppState, actions: Actions, home: () -> Unit)
     val invalidPort = number !in 1024..65535 || port.startsWith("0")
     val invalidSecret = normalizeSecret(secret) == null
 
+    val scroll = rememberScrollState()
+    if (advanced) {
+        AdvancedSettings(state, actions) { showAdvanced(false) }
+        return
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val padding = (maxWidth * .05f).coerceIn(14.dp, 20.dp)
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
+            Modifier.fillMaxWidth().verticalScroll(scroll).heightIn(min = maxHeight)
                 .padding(start = padding, end = padding, top = 8.dp, bottom = 16.dp)
         ) {
             Text("Настройки", style = MaterialTheme.typography.headlineLarge)
@@ -151,6 +158,11 @@ internal fun SettingsScreen(state: AppState, actions: Actions, home: () -> Unit)
                     modifier = Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(min = 48.dp).pressScale(source)
                 ) { Text("Сохранить", fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp) }
             }
+            Box(Modifier.padding(top = 16.dp).clip(RoundedCornerShape(24.dp))) {
+                DetailRow("Расширенные настройки", "CFProxy, HTTP/2 и конфигурация", Icons.Rounded.Tune) {
+                    showAdvanced(true)
+                }
+            }
             SettingToggle("Анимация кнопки", state.motion, actions.setMotion)
             SettingToggle(
                 "Автообновление", state.autoUpdate, actions.setAutoUpdate,
@@ -169,7 +181,7 @@ internal fun SettingsScreen(state: AppState, actions: Actions, home: () -> Unit)
 }
 
 @Composable
-private fun SectionLabel(label: String) {
+internal fun SectionLabel(label: String) {
     Text(label, Modifier.padding(start = 14.dp, bottom = 9.dp), fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp, lineHeight = 19.sp, letterSpacing = 0.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
 }
@@ -279,7 +291,7 @@ private fun ModePicker(current: ProxyMode, select: (ProxyMode) -> Unit) {
 }
 
 @Composable
-private fun SettingToggle(title: String, enabled: Boolean, change: (Boolean) -> Unit, detail: String? = null) {
+internal fun SettingToggle(title: String, enabled: Boolean, change: (Boolean) -> Unit, detail: String? = null) {
     val colors = MaterialTheme.colorScheme
     val position by animateFloatAsState(if (enabled) 1f else 0f, tween(280, easing = bounce), label = "Thumb offset")
     val track by animateColorAsState(if (enabled) colors.primary else colors.surfaceContainerHigh,

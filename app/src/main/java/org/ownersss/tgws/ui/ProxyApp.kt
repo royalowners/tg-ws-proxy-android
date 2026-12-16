@@ -83,6 +83,7 @@ internal fun Modifier.pressScale(source: MutableInteractionSource): Modifier {
 @Composable
 fun ProxyApp(state: AppState, actions: Actions) {
     var page by rememberSaveable { mutableStateOf(Page.HOME) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
     BackHandler(page != Page.HOME) { page = Page.HOME }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         ProxyTheme(state.palette, state.dark, maxWidth) {
@@ -91,7 +92,7 @@ fun ProxyApp(state: AppState, actions: Actions) {
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Header(state.dark, actions.setDark)
+                if (!advanced) Header(state.dark, actions.setDark)
                 Box(Modifier.weight(1f).widthIn(max = 540.dp).fillMaxWidth().imePadding()) {
                     key(page) {
                         val entry = remember { Animatable(0f) }
@@ -106,14 +107,14 @@ fun ProxyApp(state: AppState, actions: Actions) {
                                 when (page) {
                                     Page.HOME -> Home(state, actions)
                                     Page.JOURNAL -> JournalScreen(state.logs, actions.clearLogs)
-                                    Page.SETTINGS -> SettingsScreen(state, actions) { page = Page.HOME }
+                                    Page.SETTINGS -> SettingsScreen(state, actions, advanced, { advanced = it }) { page = Page.HOME }
                                     Page.ABOUT -> AboutScreen(state, actions)
                                 }
                             }
                         }
                     }
                 }
-                Navigation(page, state.update is org.ownersss.tgws.update.UpdateState.Available) { page = it }
+                if (!advanced) Navigation(page, state.update is org.ownersss.tgws.update.UpdateState.Available) { page = it }
             }
         }
     }

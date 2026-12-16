@@ -100,7 +100,7 @@ class ProxyService : Service() {
             val config = withContext(Dispatchers.IO) { EngineSettings.read(filesDir) }
             if (id != currentId) return
             ProxyController.configureLog(config.logMaxMb, config.logBackups)
-            mutable.update { it.copy(fakeTlsDomain = config.fakeTlsDomain) }
+            mutable.update { it.copy(engine = config, fakeTlsDomain = config.fakeTlsDomain) }
             if (!registered) {
                 connectivity.registerDefaultNetworkCallback(callback)
                 registered = true

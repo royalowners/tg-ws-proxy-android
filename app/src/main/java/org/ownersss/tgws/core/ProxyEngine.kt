@@ -276,8 +276,11 @@ class ProxyEngine internal constructor(
             if (useWs(routes.primary(id, media, test), "WebSocket", "ws")) return
             if (target != null) return // Test endpoints never fall through to the public network.
             currentCoroutineContext().ensureActive()
-            if (config.workerDomains.isNotEmpty() &&
-                useWs(routes.worker(id, address, test), "Worker", "worker")) return
+            if (config.effectiveWorkerDomains.isNotEmpty()) {
+                val worker = routes.worker(id, address, test)
+                val label = if (worker?.secure == false) "Worker без внешнего TLS" else "Worker"
+                if (useWs(worker, label, "worker")) return
+            }
             if (config.fallbackCfproxy && !test) {
                 currentCoroutineContext().ensureActive()
                 if (media && config.h2Media && routes.prefersTls()) {
