@@ -104,7 +104,7 @@ private fun VersionCard() {
 @Composable
 private fun UpdateCard(update: UpdateState, actions: Actions) {
     val colors = MaterialTheme.colorScheme
-    val checking = update == UpdateState.Checking
+    val checking = update == UpdateState.Checking || update is UpdateState.Downloading
     val check = remember { MutableInteractionSource() }
     Column(
         Modifier.fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(7.dp, 7.dp, 28.dp, 28.dp))
@@ -119,7 +119,7 @@ private fun UpdateCard(update: UpdateState, actions: Actions) {
             label = "Release status"
         ) { result ->
             val (title, detail) = when (result) {
-                UpdateState.Idle -> "Обновления" to "Проверьте, вышла ли новая стабильная версия на GitHub."
+                UpdateState.Idle -> "Обновления" to "При открытии приложение автоматически проверяет обновления на GitHub."
                 UpdateState.Checking -> "Проверяем обновления…" to "Запрашиваем последний релиз на GitHub."
                 UpdateState.Unavailable -> "Релиз недоступен" to
                     "На GitHub ещё нет стабильного релиза или доступ к проекту ограничен."
@@ -130,7 +130,10 @@ private fun UpdateCard(update: UpdateState, actions: Actions) {
                 UpdateState.Error -> "Ошибка проверки" to
                     "Не удалось получить данные с GitHub. Проверьте подключение и повторите попытку."
                 is UpdateState.Current -> "Обновлений нет" to "Последний стабильный релиз на GitHub — ${result.tag}."
-                is UpdateState.Available -> "Доступно обновление" to "На GitHub вышла версия ${result.tag}."
+                is UpdateState.Downloading -> "Скачиваем ${result.tag}" to "После проверки APK откроется установщик Android."
+                is UpdateState.Available -> "Доступно обновление" to if (result.failed)
+                    "Не удалось подготовить ${result.tag}. Повторите проверку или откройте релиз."
+                else "На GitHub вышла версия ${result.tag}."
             }
             Column {
                 Text(title, fontSize = 20.sp, lineHeight = 25.sp, letterSpacing = (-.3).sp,
@@ -169,6 +172,7 @@ private fun UpdateCard(update: UpdateState, actions: Actions) {
             val label = when (update) {
                 UpdateState.Idle -> "Проверить обновления"
                 UpdateState.Checking -> "Проверка…"
+                is UpdateState.Downloading -> "Загрузка…"
                 else -> "Проверить снова"
             }
             Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp,

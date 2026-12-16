@@ -1,6 +1,13 @@
 package org.ownersss.tgws
 
 import android.Manifest
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
+import java.io.File
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -26,6 +33,34 @@ import org.ownersss.tgws.update.UpdateViewModel
 class MainActivity : ComponentActivity() {
     private val controller = ProxyController
     private val updates by viewModels<UpdateViewModel>()
+    private val installPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (Build.VERSION.SDK_INT >= 26 && packageManager.canRequestPackageInstalls()) {
+            install(File(cacheDir, "updates/TGWS.apk"))
+        }
+    }
+
+    private fun install(file: File) {
+        try {
+            if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                Toast.makeText(this, "Для обновления TG WS Proxy разрешите установку из этого источника", Toast.LENGTH_LONG).show()
+                installPermission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:$packageName".toUri()))
+                return
+            }
+            val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
+            startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+        } catch (_: RuntimeException) {
+            Toast.makeText(this, "Установщик недоступен. Откройте релиз в разделе «О проекте».", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        updates.check(applicationContext, automatic = true)
+    }
+
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) {
             Toast.makeText(this, "Уведомления отключены. Управляйте прокси из приложения.", Toast.LENGTH_LONG).show()
@@ -50,7 +85,7 @@ class MainActivity : ComponentActivity() {
         setMode = controller::setMode,
         setPalette = controller::setPalette,
         setMotion = controller::setMotion,
-        checkUpdates = { updates.check() },
+        checkUpdates = { updates.check(applicationContext) },
         openProject = { openGitHub(REPOSITORY_URL.toUri()) },
         openRelease = { tag ->
             openGitHub("$REPOSITORY_URL/releases/tag".toUri().buildUpon().appendPath(tag).build())
@@ -83,6 +118,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         controller.init(this)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                updates.installs.collect { install(it) }
+            }
+        }
         setContent {
             val state by controller.state.collectAsStateWithLifecycle()
             val update by updates.state.collectAsStateWithLifecycle()

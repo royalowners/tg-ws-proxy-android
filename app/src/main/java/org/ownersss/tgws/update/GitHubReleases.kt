@@ -60,7 +60,17 @@ internal class GitHubReleases(endpoint: String = LATEST_RELEASE_API) {
         val latest = parseVersion(tag) ?: return UpdateState.Invalid
         val current = parseVersion(installed) ?: return UpdateState.Invalid
         val newer = compareValuesBy(latest, current, Version::major, Version::minor, Version::patch) > 0
-        return if (newer) UpdateState.Available(tag) else UpdateState.Current(tag)
+        if (!newer) return UpdateState.Current(tag)
+        val assets = release.optJSONArray("assets")
+        for (i in 0 until (assets?.length() ?: 0)) {
+            val asset = assets?.optJSONObject(i) ?: continue
+            if (asset.optString("name") != "TGWS.apk") continue
+            val digest = asset.optString("digest")
+            if (digest.matches(Regex("sha256:[a-f0-9]{64}"))) {
+                return UpdateState.Available(tag, digest.substringAfter(':'))
+            }
+        }
+        return UpdateState.Available(tag)
     }
 
     private data class Version(val major: Int, val minor: Int, val patch: Int)

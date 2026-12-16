@@ -12,5 +12,6 @@ sealed interface UpdateState {
     data object Invalid : UpdateState
     data object Error : UpdateState
     data class Current(val tag: String) : UpdateState
-    data class Available(val tag: String) : UpdateState
+    data class Downloading(val tag: String) : UpdateState
+    data class Available(val tag: String, val digest: String? = null, val failed: Boolean = false) : UpdateState
 }

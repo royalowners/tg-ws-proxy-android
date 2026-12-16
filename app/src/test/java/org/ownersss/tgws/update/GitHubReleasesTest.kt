@@ -26,6 +26,18 @@ class GitHubReleasesTest {
         checker.check(installed)
     }
 
+    @Test fun picksOnlyTheExactApkAndRequiresSha256() {
+        val hash = "a".repeat(64)
+        fun response(digest: String) = MockResponse().setBody("""
+            {"tag_name":"v3.0","draft":false,"prerelease":false,"assets":[
+                {"name":"other.apk","digest":"sha256:${"b".repeat(64)}"},
+                {"name":"TGWS.apk","digest":"$digest"}
+            ]}
+        """)
+        assertEquals(UpdateState.Available("v3.0", hash), check(response("sha256:$hash")))
+        assertEquals(UpdateState.Available("v3.0"), check(response("sha256:abcd")))
+    }
+
     @Test fun queriesOnlyPublicReleaseMetadata() {
         assertEquals(
             "https://api.github.com/repos/royalowners/tg-ws-proxy-android/releases/latest",
