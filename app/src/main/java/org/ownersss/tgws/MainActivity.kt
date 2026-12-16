@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             })
         } catch (_: RuntimeException) {
-            Toast.makeText(this, "Установщик недоступен. Откройте релиз в разделе «О проекте».", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Не удалось запустить установщик Android. Попробуйте ещё раз.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -89,9 +89,6 @@ class MainActivity : ComponentActivity() {
         downloadUpdate = { updates.download(applicationContext) },
         checkUpdates = { updates.check(applicationContext) },
         openProject = { openGitHub(REPOSITORY_URL.toUri()) },
-        openRelease = { tag ->
-            openGitHub("$REPOSITORY_URL/releases/tag".toUri().buildUpon().appendPath(tag).build())
-        },
         openTelegram = {
             val link = controller.state.value.link
             if (link.isNotEmpty()) {

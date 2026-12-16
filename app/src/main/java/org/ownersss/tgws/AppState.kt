@@ -58,6 +58,5 @@ data class Actions(
     val setAutoUpdate: (Boolean) -> Unit = {},
     val downloadUpdate: () -> Unit = {},
     val checkUpdates: () -> Unit = {},
-    val openProject: () -> Unit = {},
-    val openRelease: (String) -> Unit = {}
+    val openProject: () -> Unit = {}
 )

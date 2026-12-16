@@ -54,7 +54,9 @@ internal fun AboutScreen(state: AppState, actions: Actions) {
             Spacer(Modifier.height(4.dp))
             UpdateCard(state.update, actions)
             Spacer(Modifier.height(18.dp))
-            ProjectLink(actions.openProject)
+            if (state.update !is UpdateState.Available && state.update !is UpdateState.Downloading) {
+                ProjectLink(actions.openProject)
+            }
         }
     }
 }
@@ -126,14 +128,16 @@ private fun UpdateCard(update: UpdateState, actions: Actions) {
                 UpdateState.RateLimited -> "Слишком много запросов" to
                     "GitHub временно ограничил проверку. Попробуйте позже."
                 UpdateState.Invalid -> "Версия не распознана" to
-                    "Не удалось определить версию релиза. Проверьте её на странице проекта."
+                    "Не удалось проверить версию. Попробуйте позже."
                 UpdateState.Error -> "Ошибка проверки" to
                     "Не удалось получить данные с GitHub. Проверьте подключение и повторите попытку."
                 is UpdateState.Current -> "Обновлений нет" to "Последний стабильный релиз на GitHub — ${result.tag}."
                 is UpdateState.Downloading -> "Скачиваем ${result.tag}" to "После проверки APK откроется установщик Android."
-                is UpdateState.Available -> "Доступно обновление" to if (result.failed)
-                    "Не удалось подготовить ${result.tag}. Повторите проверку или откройте релиз."
-                else "На GitHub вышла версия ${result.tag}."
+                is UpdateState.Available -> "Доступно обновление" to when {
+                    result.digest == null -> "Версия ${result.tag} пока не готова к установке. Проверьте позже."
+                    result.failed -> "Не удалось загрузить или проверить обновление. Попробуйте ещё раз."
+                    else -> "Версия ${result.tag}. Приложение скачает обновление и попросит подтвердить установку."
+                }
             }
             Column {
                 Text(title, fontSize = 20.sp, lineHeight = 25.sp, letterSpacing = (-.3).sp,
@@ -144,34 +148,17 @@ private fun UpdateCard(update: UpdateState, actions: Actions) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        if (update is UpdateState.Available) {
-            if (update.digest != null) {
-                Button(
-                    onClick = actions.downloadUpdate,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("downloadUpdate")
-                ) {
-                    Text("Скачать и установить", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(Modifier.height(6.dp))
-            }
-            val release = remember { MutableInteractionSource() }
+        if (update is UpdateState.Available && update.digest != null) {
             Button(
-                colors = ButtonDefaults.filledTonalButtonColors(),
-                onClick = { actions.openRelease(update.tag) }, interactionSource = release,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("openRelease").pressScale(release)
+                onClick = actions.downloadUpdate,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("downloadUpdate")
             ) {
-                Text("Открыть релиз", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.width(8.dp))
-                Icon(Icons.Rounded.ArrowOutward, null, Modifier.size(20.dp))
+                Text("Обновить", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
-            Spacer(Modifier.height(6.dp))
-        }
-        Button(
+        } else Button(
             onClick = actions.checkUpdates, enabled = !checking, interactionSource = check,
             modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("checkUpdates").pressScale(check),
-            contentPadding = PaddingValues(12.dp),
-            colors = if (update is UpdateState.Available) ButtonDefaults.filledTonalButtonColors()
-                else ButtonDefaults.buttonColors()
+            contentPadding = PaddingValues(12.dp)
         ) {
             if (checking) {
                 CircularProgressIndicator(Modifier.size(20.dp), color = colors.primary, strokeWidth = 2.dp)

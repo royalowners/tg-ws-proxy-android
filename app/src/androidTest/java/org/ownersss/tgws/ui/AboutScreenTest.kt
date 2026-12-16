@@ -37,7 +37,7 @@ class AboutScreenTest {
     @Test fun manualCheckAndLinksAreIndependentOfProxy() {
         var requests = 0
         var projects = 0
-        var release = ""
+        var downloads = 0
         val state = mutableStateOf(AppState())
         compose.setContent {
             ProxyApp(state.value, Actions(
@@ -46,12 +46,12 @@ class AboutScreenTest {
                     state.value = state.value.copy(update = UpdateState.Checking)
                 },
                 openProject = { projects++ },
-                openRelease = { release = it }
+                downloadUpdate = { downloads++ }
             ))
         }
         compose.onNodeWithText("О проекте").performClick()
         compose.onNodeWithText(BuildConfig.VERSION_NAME, substring = true).assertIsDisplayed()
-        compose.onNodeWithTag("openRelease").assertDoesNotExist()
+        compose.onNodeWithTag("downloadUpdate").assertDoesNotExist()
         val project = compose.onNodeWithTag("openProject").performScrollTo()
         compose.onNodeWithText("royalowners/tg-ws-proxy-android", useUnmergedTree = true).assertIsDisplayed()
         project.performClick()
@@ -63,12 +63,15 @@ class AboutScreenTest {
         check.performScrollTo().performClick()
         check.assertIsNotEnabled()
         compose.onNodeWithText("Прокси").performClick()
-        compose.runOnIdle { state.value = state.value.copy(update = UpdateState.Available("v2.10.0")) }
+        compose.runOnIdle { state.value = state.value.copy(update = UpdateState.Available("v2.10.0", "b".repeat(64))) }
         compose.onNodeWithText("О проекте").performClick()
         compose.onNodeWithText("Доступно обновление").assertExists()
-        compose.onNodeWithTag("openRelease").performScrollTo().performClick()
+        compose.onNodeWithTag("openProject").assertDoesNotExist()
+        compose.onNodeWithTag("checkUpdates").assertDoesNotExist()
+        compose.onNodeWithText("Обновить").performScrollTo().performClick()
         compose.runOnIdle {
-            assertEquals("v2.10.0", release)
+            assertEquals(1, downloads)
+            assertEquals(1, projects)
             assertEquals(1, requests)
         }
     }
@@ -90,7 +93,7 @@ class AboutScreenTest {
         results.forEach { (_, title) ->
             compose.onNodeWithTag("checkUpdates").assertIsEnabled().performScrollTo().performClick()
             compose.onNodeWithText(title).assertExists()
-            compose.onNodeWithTag("openRelease").assertDoesNotExist()
+            compose.onNodeWithTag("downloadUpdate").assertDoesNotExist()
         }
     }
 }
