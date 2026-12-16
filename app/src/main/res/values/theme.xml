@@ -1,0 +1,7 @@
+<resources>
+    <color name="launcher_background">#0B302F</color>
+    <style name="Theme.TGWS" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101413</item>
+        <item name="android:colorAccent">#72F3C6</item>
+    </style>
+</resources>

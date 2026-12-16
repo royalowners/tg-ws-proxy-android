@@ -1,0 +1,259 @@
+package org.ownersss.tgws.core
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.Closeable
+import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/** All route choices are scoped to one engine, never to the process or OS resolver. */
+internal class WsRoutes(
+    private val options: EngineConfig,
+    private val scope: CoroutineScope,
+    private val log: (String) -> Unit,
+    private val domains: () -> List<String>,
+    private val metric: (String) -> Unit,
+    private val target: ((String) -> String)? = null
+) : Closeable {
+    private val http = OkHttpClient.Builder().pingInterval(30, TimeUnit.SECONDS)
+        .followRedirects(false).followSslRedirects(false).build().apply {
+            dispatcher.maxRequestsPerHost = 32
+        }
+    private val limits = WorkerLimits()
+    private val workers = options.workerDomains.distinct()
+    private val poolSize = options.poolSize
+    @Volatile private var network: Network? = Network()
+
+    /** Separate network epochs prevent late failures poisoning a new connection. */
+    private inner class Network : Closeable {
+        val balancer = Balancer()
+        val plainBalancer = Balancer()
+        val preference = CfPreference(options)
+        val retryAt = ConcurrentHashMap<String, Long>()
+        private val pools = mutableMapOf<String, WsPool>()
+        private val pending = mutableSetOf<WsLink>()
+        val active get() = network === this && scope.isActive
+
+        @Synchronized fun pool(key: String, worker: Boolean, connect: suspend () -> WsLink?): WsPool? {
+            if (!active || target != null || poolSize == 0) return null
+            return pools.getOrPut(key) {
+                WsPool(scope, if (worker) 1 else poolSize, if (worker) 100_000 else 120_000, connect = connect)
+            }
+        }
+
+        suspend fun dial(
+            url: String, timeout: Long, address: String? = null,
+            failed: (WsFailure) -> Unit
+        ): WsLink? {
+            val link = WsLink()
+            synchronized(this) {
+                if (!active) return null
+                pending.add(link)
+            }
+            var adopted = false
+            try {
+                val request = Request.Builder().url(url).header("Sec-WebSocket-Protocol", "binary").build()
+                val client = if (address == null) http else {
+                    // Only replace the route. TLS SNI, hostname checks and HTTP Host
+                    // remain bound to the original Telegram hostname.
+                    http.newBuilder().dns(object : Dns {
+                        override fun lookup(hostname: String): List<InetAddress> =
+                            if (hostname == request.url.host) listOf(InetAddress.getByName(address))
+                            else Dns.SYSTEM.lookup(hostname)
+                    }).build()
+                }
+                link.open(client, request, timeout)
+                synchronized(this) {
+                    if (!active || !link.ready) return null
+                    pending.remove(link)
+                    adopted = true
+                }
+                return link
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (active) {
+                    metric("ws_errors")
+                    failed(e as? WsFailure ?: WsFailure(null, e))
+                }
+                return null
+            } finally {
+                if (!adopted) {
+                    synchronized(this) { pending.remove(link) }
+                    link.close()
+                }
+            }
+        }
+
+        override fun close() {
+            val stale = synchronized(this) {
+                (pools.values.toList() + pending.toList()).also { pools.clear(); pending.clear() }
+            }
+            stale.forEach { it.close() }
+        }
+    }
+
+    private fun officialPool(net: Network, dc: Int, media: Boolean, test: Boolean) =
+        if (options.dcRedirects[dc] == null) null else net.pool("ws:$dc:$media:$test", false) {
+            direct(net, dc, media, test, warming = true)
+        }
+
+    private fun workerPool(net: Network, dc: Int, dst: String) =
+        net.pool("worker:$dc:$dst", true) { connectWorker(net, dc, dst, warming = true) }
+
+    fun warmup() {
+        val net = network ?: return
+        if (target != null || poolSize == 0) return
+        val destinations = if (options.forceTestDc) DC_TEST_IPS else DC_DEFAULT_IPS
+        for ((dc, dst) in destinations) {
+            if (dc in options.dcRedirects) {
+                officialPool(net, dc, false, options.forceTestDc)?.warmup()
+                officialPool(net, dc, true, options.forceTestDc)?.warmup()
+            } else if (!options.forceTestDc && workers.isNotEmpty()) {
+                workerPool(net, dc, dst)?.warmup()
+            }
+        }
+    }
+
+    suspend fun primary(dc: Int, media: Boolean, test: Boolean): WsLink? {
+        val net = network ?: return null
+        officialPool(net, dc, media, test)?.let {
+            val link = it.take()
+            metric(if (link == null) "pool_misses" else "pool_hits")
+            if (link != null) return link
+        }
+        return direct(net, dc, media, test, warming = false)
+    }
+
+    private suspend fun direct(net: Network, dc: Int, media: Boolean, test: Boolean, warming: Boolean): WsLink? {
+        val id = if (dc == 203) 2 else dc
+        val path = if (test) "/apiws_test" else "/apiws"
+        val address = options.dcRedirects[dc]
+        val hosts = if (media) listOf("kws$id-1", "kws$id") else listOf("kws$id")
+        for (prefix in hosts) {
+            if (!net.active) return null
+            val host = "$prefix.web.telegram.org"
+            val url = target?.invoke(host) ?: "wss://$host$path"
+            suspend fun attempt(ip: String?, timeout: Long): WsLink? {
+                val route = "$host:$ip:$test"
+                if (!warming && (net.retryAt[route] ?: Long.MIN_VALUE) > elapsedMs()) return null
+                val link = net.dial(url, timeout, ip) {
+                    if (target == null) net.retryAt[route] = elapsedMs() + 30_000
+                    if (!warming) log("DC$dc · WebSocket: ${webSocketFailure(it.error)}")
+                }
+                if (link != null) net.retryAt.remove(route)
+                return link
+            }
+            if (address != null && target == null) {
+                attempt(address, if (warming) 8_000 else 3_500)?.let { return it }
+            }
+            // Leave time for a configured CF route inside the client handshake window.
+            val hasBackup = workers.isNotEmpty() || (!test && options.fallbackCfproxy)
+            attempt(null, if (!warming && hasBackup && target == null) 2_000 else 4_000)?.let { return it }
+        }
+        return null
+    }
+
+    suspend fun worker(dc: Int, dst: String, test: Boolean): WsLink? {
+        val net = network ?: return null
+        if (workers.isEmpty() || target != null) return null
+        if (!test) workerPool(net, dc, dst)?.let {
+            val link = it.take()
+            metric(if (link == null) "cf_pool_misses" else "cf_pool_hits")
+            if (link != null) return link
+        }
+        return connectWorker(net, dc, dst, warming = false)
+    }
+
+    private suspend fun connectWorker(net: Network, dc: Int, dst: String, warming: Boolean): WsLink? {
+        val deadline = elapsedMs() + if (warming) 8_000L else 6_000L
+        for (name in limits.available(workers)) {
+            if (!net.active) return null
+            val remaining = deadline - elapsedMs()
+            if (remaining <= 0L) return null
+            val url = HttpUrl.Builder().scheme(if (options.disableSecure) "http" else "https")
+                .host(name).addPathSegment("apiws")
+                .addQueryParameter("dst", dst).addQueryParameter("dc", dc.toString()).build()
+            net.dial(url.toString(), minOf(remaining, 4_000L)) {
+                limits.failed(name, it.status)
+                if (!warming) log("DC$dc · Worker: ${it.status?.let { code -> "HTTP $code" } ?: webSocketFailure(it.error)}")
+            }?.let { return it }
+        }
+        return null
+    }
+
+    fun candidates(dc: Int): List<String> =
+        if (target != null || !options.fallbackCfproxy) emptyList()
+        else network?.balancer?.candidates(dc, domains()).orEmpty()
+
+    fun remember(dc: Int, domain: String) {
+        network?.balancer?.remember(dc, domain)
+    }
+
+    fun prefersTls() = network?.preference?.tlsFirst() == true
+
+    suspend fun cloudflare(dc: Int): WsLink? {
+        val net = network ?: return null
+        if (target != null || !options.fallbackCfproxy) return null
+        val timeouts = longArrayOf(3_000, 3_000, 5_000, 5_000, 10_000)
+        val deadline = elapsedMs() + 12_000
+        val first = net.preference.tlsFirst()
+        val names = domains()
+        val secure = net.balancer.candidates(dc, names).iterator()
+        val plain = net.plainBalancer.candidates(dc, names).iterator()
+        var timeoutCount = 0
+        while (timeoutCount < timeouts.size) {
+            val tls = net.preference.tls(first, timeoutCount)
+            val candidates = if (tls) secure else plain
+            if (!candidates.hasNext()) break
+            val name = candidates.next()
+            val balancer = if (tls) net.balancer else net.plainBalancer
+            val remaining = deadline - elapsedMs()
+            if (!net.active || remaining <= 0) break
+            if (!balancer.acquire(name)) continue
+            var timedOut = false
+            try {
+                val url = HttpUrl.Builder().scheme(if (tls) "https" else "http")
+                    .host("kws$dc.$name").addPathSegment("apiws").build()
+                val link = net.dial(url.toString(), minOf(remaining, timeouts[timeoutCount])) {
+                    timedOut = it.error is SocketTimeoutException
+                    if (timedOut) timeoutCount++
+                    log("DC$dc · CF WebSocket: ${webSocketFailure(it.error)}")
+                }
+                if (link != null) {
+                    net.preference.success(tls)
+                    balancer.remember(dc, name)
+                    metric(if (tls) "cf_tls" else "cf_plain")
+                    if (!tls) log("DC$dc · CF WebSocket без внешнего TLS")
+                    return link
+                }
+            } finally {
+                balancer.finish(name, timedOut)
+            }
+        }
+        return null
+    }
+
+    @Synchronized fun reset() {
+        val previous = network ?: return
+        network = Network()
+        previous.close()
+        limits.networkChanged()
+        http.connectionPool.evictAll()
+        warmup()
+    }
+
+    @Synchronized override fun close() {
+        val previous = network ?: return
+        network = null
+        previous.close()
+        http.connectionPool.evictAll()
+    }
+}

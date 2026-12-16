@@ -1,0 +1,20 @@
+{
+  "dc_redirects": {
+    "2": "149.154.167.220",
+    "4": "149.154.167.220"
+  },
+  "pool_size": 2,
+  "fallback_cfproxy": true,
+  "cfproxy_user_domains": [],
+  "cfproxy_worker_domains": [],
+  "cfproxy_h2_media": true,
+  "cfproxy_tls_only": false,
+  "disable_secure": false,
+  "force_test_dc": false,
+  "buffer_kb": 256,
+  "fake_tls_domain": "cloudflare.com",
+  "proxy_protocol": false,
+  "verbose": false,
+  "log_max_mb": 0,
+  "log_backups": 1
+}
