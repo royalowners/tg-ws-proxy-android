@@ -53,7 +53,8 @@ class ProxyEngine internal constructor(
 
     // A restart creates a new generation. A late cancellation must never close
     // a socket or release a connection limit belonging to a later generation.
-    private inner class Run(val server: ServerSocket) : Closeable {
+    private inner class Run(val server: ServerSocket, online: Boolean) : Closeable {
+        var waiting = if (online) null else CompletableDeferred<Unit>()
         val scope = CoroutineScope(SupervisorJob() + bridgeIo)
         val directory = DomainDirectory(config, log)
         val routes = WsRoutes(config, scope, log, directory::domains, stats::count, target)
@@ -69,7 +70,7 @@ class ProxyEngine internal constructor(
                             socket.close()
                             stats.count("rejected")
                         } else {
-                            val session = Session(socket, this@Run, tcpGate)
+                            val session = Session(socket, this@Run, tcpGate, waiting)
                             clients.add(session)
                             stats.count("total")
                             stats.count("active")
@@ -95,7 +96,7 @@ class ProxyEngine internal constructor(
         fun begin() {
             acceptJob.start()
             directory.start(scope)
-            routes.warmup()
+            if (waiting == null) routes.warmup()
             if (config.disableSecure) log("CF · Явно включён режим без TLS")
             scope.launch(Dispatchers.IO) {
                 while (isActive) {
@@ -124,7 +125,7 @@ class ProxyEngine internal constructor(
         }
     }
 
-    suspend fun start() = withContext(Dispatchers.IO) {
+    suspend fun start(online: Boolean = true) = withContext(Dispatchers.IO) {
         synchronized(this@ProxyEngine) {
             ensureActive()
             check(running == null)
@@ -133,7 +134,7 @@ class ProxyEngine internal constructor(
             try {
                 server.reuseAddress = true
                 server.bind(InetSocketAddress("127.0.0.1", port))
-                val instance = Run(server)
+                val instance = Run(server, online)
                 running = instance
                 instance.begin()
             } catch (e: Exception) {
@@ -144,11 +145,19 @@ class ProxyEngine internal constructor(
         }
     }
 
-    @Synchronized fun networkChanged() {
+    @Synchronized fun networkChanged(online: Boolean = true) {
         running?.apply {
-            disconnect()
+            // Clients arriving during a gap wait for the new route. They have
+            // no upstream yet, so only disconnect clients of the previous route.
+            if (waiting == null) disconnect()
             h2.reset()
-            routes.reset()
+            routes.reset(online)
+            if (online) {
+                waiting?.complete(Unit)
+                waiting = null
+            } else if (waiting == null) {
+                waiting = CompletableDeferred()
+            }
         }
     }
 
@@ -168,7 +177,8 @@ class ProxyEngine internal constructor(
     private inner class Session(
         private val socket: Socket,
         private val owner: Run,
-        private val gate: TcpBackoff
+        private val gate: TcpBackoff,
+        private val resumeNetwork: Deferred<Unit>?
     ) : Closeable {
         private var upstream: Closeable? = null
         private lateinit var local: LocalStream
@@ -178,6 +188,9 @@ class ProxyEngine internal constructor(
 
         val job: Job = owner.scope.launch(start = CoroutineStart.LAZY) {
             try {
+                if (resumeNetwork != null) {
+                    withTimeout(10_000) { resumeNetwork.await() }
+                }
                 bridge()
             } catch (e: CancellationException) {
                 throw e
@@ -211,7 +224,18 @@ class ProxyEngine internal constructor(
             return true
         }
 
+        private var connectingSince = 0L
+        private var firstResponse = true
+
+        private fun connected(name: String) {
+            log("DC$id · $name · подключение ${elapsedMs() - connectingSince} мс")
+        }
+
         private fun record(up: Long, down: Long) {
+            if (down > 0 && firstResponse) {
+                firstResponse = false
+                log("DC$id · первый ответ через ${elapsedMs() - connectingSince} мс от начала подключения")
+            }
             if (up > 0) stats.add("bytes_up", up)
             if (down > 0) stats.add("bytes_down", down)
             trace?.record(up, down)
@@ -248,6 +272,7 @@ class ProxyEngine internal constructor(
             val address = (if (test) DC_TEST_IPS else DC_DEFAULT_IPS)[id] ?: return
             val routes = owner.routes
             if (config.verbose) trace = SessionTrace(log, "DC$id" + if (media) " · медиа" else "")
+            connectingSince = elapsedMs()
             if (useWs(routes.primary(id, media, test), "WebSocket", "ws")) return
             if (target != null) return // Test endpoints never fall through to the public network.
             currentCoroutineContext().ensureActive()
@@ -261,7 +286,7 @@ class ProxyEngine internal constructor(
                         if (!claim(channel)) return
                         routes.remember(id, channel.domain)
                         stats.count("h2")
-                        log("DC$id · HTTP/2")
+                        connected("HTTP/2")
                         channel.bridge(local, transport, ::record, ::close)
                         return
                     }
@@ -280,7 +305,7 @@ class ProxyEngine internal constructor(
                 return socket.isClosed
             }
             stats.count(counter)
-            log("DC$id · $name")
+            connected(name)
             while (!socket.isClosed) {
                 val packet = transport.upstream(local)
                 trace?.input()
@@ -326,7 +351,7 @@ class ProxyEngine internal constructor(
             }
             gate.success(address)
             stats.count("tcp")
-            log("DC$id · TCP")
+            connected("TCP")
             launch {
                 try {
                     val input = remote.getInputStream()

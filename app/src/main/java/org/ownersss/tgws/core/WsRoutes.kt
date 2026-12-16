@@ -151,12 +151,16 @@ internal class WsRoutes(
                 if (link != null) net.retryAt.remove(route)
                 return link
             }
-            if (address != null && target == null) {
-                attempt(address, if (warming) 8_000 else 3_500)?.let { return it }
-            }
-            // Leave time for a configured CF route inside the client handshake window.
             val hasBackup = workers.isNotEmpty() || (!test && options.fallbackCfproxy)
-            attempt(null, if (!warming && hasBackup && target == null) 2_000 else 4_000)?.let { return it }
+            val dnsTimeout = if (!warming && hasBackup && target == null) 2_000L else 4_000L
+            val link = if (address != null && target == null) {
+                firstConnected(
+                    delayMs = if (warming) 750L else 250L,
+                    preferred = { attempt(address, if (warming) 8_000 else 3_500) },
+                    alternate = { attempt(null, dnsTimeout) }
+                )
+            } else attempt(null, dnsTimeout)
+            if (link != null) return link
         }
         return null
     }
@@ -241,13 +245,13 @@ internal class WsRoutes(
         return null
     }
 
-    @Synchronized fun reset() {
+    @Synchronized fun reset(online: Boolean) {
         val previous = network ?: return
         network = Network()
         previous.close()
         limits.networkChanged()
         http.connectionPool.evictAll()
-        warmup()
+        if (online) warmup()
     }
 
     @Synchronized override fun close() {

@@ -32,8 +32,33 @@ internal fun AppState.withSettings(port: Int, secret: String): AppState {
 internal fun hasNetworkRoute(internet: Boolean, captivePortal: Boolean): Boolean =
     internet && !captivePortal
 
-// Android may report the first route after the client has already connected on it.
-internal fun <T> lostRoute(previous: T?, current: T?) = previous != null && previous != current
+/** Only transitions of the usable default route require a new set of connections. */
+internal class DefaultRoute<T : Any> {
+    private var current: T? = null
+    var online = false
+        private set
+
+    fun available(network: T): Boolean {
+        if (network == current) return false
+        current = network
+        online = true
+        return true
+    }
+
+    fun capabilities(network: T, usable: Boolean): Boolean {
+        if (network != current || usable == online) return false
+        online = usable
+        return true
+    }
+
+    fun lost(network: T): Boolean {
+        if (network != current) return false
+        current = null
+        val changed = online
+        online = false
+        return changed
+    }
+}
 
 internal fun AppState.starting() = copy(
     status = Status.STARTING, startedAt = 0L, sent = 0L, received = 0L, error = null

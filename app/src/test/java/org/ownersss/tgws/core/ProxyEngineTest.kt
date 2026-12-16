@@ -1,6 +1,7 @@
 package org.ownersss.tgws.core
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.delay
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
@@ -225,8 +226,19 @@ class ProxyEngineTest {
                 val request = server.takeRequest()
                 assertEquals("/apiws", request.path)
                 assertEquals("binary", request.getHeader("Sec-WebSocket-Protocol"))
-                proxy.networkChanged()
+                proxy.networkChanged(false)
                 assertEquals(-1, source.read())
+            }
+            assertTrue(proxy.isListening())
+            server.enqueue(relayResponse(echo, Buffer()))
+            Socket(loopback, port).use { client ->
+                client.soTimeout = 5000
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                while (proxy.statistics()["total"] != 2L && System.nanoTime() < deadline) delay(5)
+                assertEquals(2L, proxy.statistics()["total"])
+                proxy.networkChanged(true)
+                val source = DataInputStream(client.getInputStream())
+                assertArrayEquals(echo, TestClient(secret).exchange(client, source, payload))
             }
         } finally {
             proxy.stop()
@@ -257,7 +269,7 @@ class ProxyEngineTest {
                 assertTrue(updates.await(2, TimeUnit.SECONDS))
                 assertEquals(47L, sent.get())
                 assertEquals(size.toLong(), received.get())
-                assertTrue(logs.toString(), logs.contains("DC2 · WebSocket"))
+                assertTrue(logs.toString(), logs.any { it.startsWith("DC2 · WebSocket · подключение") })
                 println("DC2 resPQ OK, sent=$sent received=$received")
             }
         } finally {

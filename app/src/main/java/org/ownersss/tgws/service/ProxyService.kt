@@ -38,15 +38,18 @@ class ProxyService : Service() {
     private var engine: ProxyEngine? = null
     private var watchdog: Job? = null
     private var currentId = 0
-    private var online = false
-    private var lastNetwork: Network? = null
+    private val route = DefaultRoute<Network>()
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { scope.launch { refreshNetwork() } }
-        override fun onLost(network: Network) { scope.launch { refreshNetwork() } }
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            scope.launch { refreshNetwork() }
-        }
+        override fun onAvailable(network: Network) = enqueueRoute { route.available(network) }
+        override fun onLost(network: Network) = enqueueRoute { route.lost(network) }
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+            enqueueRoute { route.capabilities(network, caps.usable()) }
     }
+
+    private fun NetworkCapabilities.usable() = hasNetworkRoute(
+        hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+        hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -101,18 +104,20 @@ class ProxyService : Service() {
             if (!registered) {
                 connectivity.registerDefaultNetworkCallback(callback)
                 registered = true
+                connectivity.activeNetwork?.let { initial ->
+                    route.available(initial)
+                    connectivity.getNetworkCapabilities(initial)?.let { route.capabilities(initial, it.usable()) }
+                }
             }
-            refreshNetwork()
             val traffic = Traffic()
             val proxy = ProxyEngine(settings.port, settings.secret, ::log, traffic::record, config)
             engine = proxy
             traffic.owner = proxy
             val failure = CompletableDeferred<Unit>()
             proxy.onFailure = { failure.complete(Unit) }
-            withContext(Dispatchers.IO) { proxy.start() }
+            withContext(Dispatchers.IO) { proxy.start(route.online) }
             if (id != currentId) return
-            refreshNetwork()
-            mutable.update { it.opened(SystemClock.elapsedRealtime(), online) }
+            mutable.update { it.opened(SystemClock.elapsedRealtime(), route.online) }
             log("Прокси запущен на 127.0.0.1:${settings.port}")
             updateNotification()
             monitor(proxy, failure)
@@ -154,33 +159,20 @@ class ProxyService : Service() {
 
     private var registered = false
 
-    private fun refreshNetwork() {
-        val network = connectivity.activeNetwork
-        val capabilities = connectivity.getNetworkCapabilities(network)
-        // Android's validation endpoint may be blocked while Telegram is reachable.
-        online = hasNetworkRoute(
-            internet = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true,
-            captivePortal = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
-        )
-        val resetConnections = lostRoute(lastNetwork, network)
-        lastNetwork = network
-        val before = mutable.value
-        if (!before.bound) return
-        if (resetConnections || (before.status == Status.RUNNING) != online) {
-            // Never drop fresh Telegram connections when Android reports network recovery.
-            if (resetConnections) {
-                val owner = engine
-                scope.launch {
-                    commands.withLock {
-                        if (owner != null && owner === engine && network == lastNetwork && mutable.value.bound) {
-                            withContext(Dispatchers.IO) { owner.networkChanged() }
-                        }
-                    }
-                }
+    // Keep callbacks in order with bind, restart and stop. Never re-query a newer
+    // activeNetwork while processing a notification for the previous network.
+    private fun enqueueRoute(change: () -> Boolean) {
+        scope.launch {
+            commands.withLock {
+                if (!change() || !mutable.value.bound) return@withLock
+                val owner = engine ?: return@withLock
+                val online = route.online
+                withContext(Dispatchers.IO) { owner.networkChanged(online) }
+                if (!mutable.value.bound) return@withLock
+                mutable.update { it.network(online) }
+                log(if (online) "Сеть изменилась · соединения обновлены" else "Ожидание сети")
+                updateNotification()
             }
-            mutable.update { it.network(online) }
-            log(if (online) "Сеть доступна" else "Ожидание сети")
-            updateNotification()
         }
     }
 

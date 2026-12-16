@@ -35,12 +35,28 @@ class SessionTest {
         assertFalse(hasNetworkRoute(internet = false, captivePortal = false))
     }
 
-    @Test fun networkRecoveryDoesNotDisconnectNewClients() {
-        assertFalse(lostRoute(null, 1))
-        assertFalse(lostRoute(1, 1))
-        assertTrue(lostRoute(1, 2))
-        assertTrue(lostRoute(2, null))
-        assertFalse(lostRoute(null, 2))
+    @Test fun switchingDefaultNetworkIgnoresLateCallbacksAndDuplicates() {
+        val route = DefaultRoute<Int>()
+        assertTrue(route.available(1))
+        assertFalse(route.available(1))
+        assertTrue(route.available(2))
+        assertFalse(route.lost(1))
+        assertFalse(route.capabilities(1, false))
+        assertFalse(route.capabilities(2, true))
+        assertTrue(route.online)
+    }
+
+    @Test fun reconnectAfterGapAndPortalRefreshesConnectionPools() {
+        val route = DefaultRoute<Int>()
+        route.available(1)
+        assertTrue(route.lost(1))
+        assertFalse(route.online)
+        assertTrue(route.available(2))
+        assertTrue(route.capabilities(2, false))
+        assertFalse(route.available(2))
+        assertFalse(route.online)
+        assertTrue(route.capabilities(2, true))
+        assertTrue(route.online)
     }
 
     @Test fun startWaitsForBind() {

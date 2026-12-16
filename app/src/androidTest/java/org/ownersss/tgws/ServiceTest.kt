@@ -42,6 +42,54 @@ class ServiceTest {
         }
     }
 
+    // Opt in only on a disposable emulator with both Wi-Fi and cellular data.
+    @Test fun handoverOnEmulator() {
+        val registry = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        org.junit.Assume.assumeTrue(
+            androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("handover") == "1" &&
+                android.os.Build.MODEL.contains("sdk", ignoreCase = true)
+        )
+        val cm = registry.targetContext.getSystemService(android.net.ConnectivityManager::class.java)!!
+        fun onTransport(type: Int) = cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(type) == true
+        fun wifi(enabled: Boolean) {
+            val command = if (enabled) "svc wifi enable" else "svc wifi disable"
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                registry.uiAutomation.executeShellCommand(command)
+            ).use { it.readBytes() }
+        }
+        fun probe() {
+            val client = org.ownersss.tgws.core.TestClient(state.secret, 2, true)
+            Socket("127.0.0.1", state.port).use {
+                it.soTimeout = 15000
+                assertTrue(client.probe(it) > 0)
+            }
+        }
+        val wireless = android.net.NetworkCapabilities.TRANSPORT_WIFI
+        val mobile = android.net.NetworkCapabilities.TRANSPORT_CELLULAR
+        waitFor { state.secret.isNotEmpty() && onTransport(wireless) }
+        proxy.start()
+        try {
+            waitFor { state.status == Status.RUNNING }
+            val since = state.startedAt
+            probe()
+            for (type in listOf(mobile, wireless)) {
+                val previous = cm.activeNetwork
+                val count = state.logs.count { it.contains("Сеть изменилась") }
+                wifi(type == wireless)
+                waitFor {
+                    onTransport(type) && cm.activeNetwork != previous && state.status == Status.RUNNING &&
+                        state.logs.count { it.contains("Сеть изменилась") } > count
+                }
+                probe()
+                assertEquals(since, state.startedAt)
+            }
+        } finally {
+            wifi(true)
+            proxy.stop()
+            waitFor { state.status == Status.STOPPED }
+        }
+    }
+
     @Test fun bindFailureRecoveryRestartAndStop() {
         waitFor { state.secret.isNotEmpty() }
         val original = state
