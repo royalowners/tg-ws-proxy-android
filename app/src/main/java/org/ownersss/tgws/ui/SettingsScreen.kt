@@ -151,7 +151,12 @@ internal fun SettingsScreen(state: AppState, actions: Actions, home: () -> Unit)
                     modifier = Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(min = 48.dp).pressScale(source)
                 ) { Text("Сохранить", fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp) }
             }
-            MotionToggle(state.motion, actions.setMotion)
+            SettingToggle("Анимация кнопки", state.motion, actions.setMotion)
+            SettingToggle(
+                "Автообновление", state.autoUpdate, actions.setAutoUpdate,
+                if (state.autoUpdate) "Скачивать APK автоматически, в том числе через мобильную сеть."
+                else "Только проверять. Скачать обновление можно в разделе «О проекте»."
+            )
             Spacer(Modifier.weight(1f))
             SectionLabel("Палитра")
             PalettePicker(state.palette, actions.setPalette)
@@ -274,7 +279,7 @@ private fun ModePicker(current: ProxyMode, select: (ProxyMode) -> Unit) {
 }
 
 @Composable
-private fun MotionToggle(enabled: Boolean, change: (Boolean) -> Unit) {
+private fun SettingToggle(title: String, enabled: Boolean, change: (Boolean) -> Unit, detail: String? = null) {
     val colors = MaterialTheme.colorScheme
     val position by animateFloatAsState(if (enabled) 1f else 0f, tween(280, easing = bounce), label = "Thumb offset")
     val track by animateColorAsState(if (enabled) colors.primary else colors.surfaceContainerHigh,
@@ -286,8 +291,12 @@ private fun MotionToggle(enabled: Boolean, change: (Boolean) -> Unit) {
             .clip(RoundedCornerShape(24.dp)).toggleable(enabled, role = Role.Switch, onValueChange = change)
             .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("Анимация кнопки", Modifier.weight(1f).padding(end = 8.dp), fontSize = 15.sp,
-            fontWeight = FontWeight.Medium, letterSpacing = 0.sp)
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp)
+            if (detail != null) {
+                Text(detail, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
+            }
+        }
         Box(Modifier.size(48.dp, 28.dp).background(track, CircleShape).padding(4.dp)) {
             Box(Modifier.offset { IntOffset((20 * position).dp.roundToPx(), 0) }.size(20.dp).scale(.8f + position * .2f)
                 .background(thumb, CircleShape))

@@ -145,8 +145,18 @@ private fun UpdateCard(update: UpdateState, actions: Actions) {
         }
         Spacer(Modifier.height(12.dp))
         if (update is UpdateState.Available) {
+            if (update.digest != null) {
+                Button(
+                    onClick = actions.downloadUpdate,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("downloadUpdate")
+                ) {
+                    Text("Скачать и установить", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(6.dp))
+            }
             val release = remember { MutableInteractionSource() }
             Button(
+                colors = ButtonDefaults.filledTonalButtonColors(),
                 onClick = { actions.openRelease(update.tag) }, interactionSource = release,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("openRelease").pressScale(release)
             ) {

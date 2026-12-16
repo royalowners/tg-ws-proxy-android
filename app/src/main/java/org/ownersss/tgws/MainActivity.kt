@@ -85,6 +85,8 @@ class MainActivity : ComponentActivity() {
         setMode = controller::setMode,
         setPalette = controller::setPalette,
         setMotion = controller::setMotion,
+        setAutoUpdate = { updates.setAutoUpdate(applicationContext, it) },
+        downloadUpdate = { updates.download(applicationContext) },
         checkUpdates = { updates.check(applicationContext) },
         openProject = { openGitHub(REPOSITORY_URL.toUri()) },
         openRelease = { tag ->
@@ -125,6 +127,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             val state by controller.state.collectAsStateWithLifecycle()
+            val autoUpdate by updates.autoUpdate.collectAsStateWithLifecycle()
             val update by updates.state.collectAsStateWithLifecycle()
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -132,7 +135,7 @@ class MainActivity : ComponentActivity() {
                     isAppearanceLightNavigationBars = !state.dark
                 }
             }
-            ProxyApp(state.copy(update = update), actions)
+            ProxyApp(state.copy(update = update, autoUpdate = autoUpdate), actions)
         }
     }
 }

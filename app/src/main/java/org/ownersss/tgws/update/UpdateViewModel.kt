@@ -25,32 +25,59 @@ internal class UpdateViewModel(
     private val ready = Channel<File>(Channel.CONFLATED)
     val installs = ready.receiveAsFlow()
 
+    private val automaticDownloads = MutableStateFlow(false)
+    val autoUpdate = automaticDownloads.asStateFlow()
+
+    @MainThread
+    fun setAutoUpdate(context: Context, enabled: Boolean) {
+        context.getSharedPreferences("updates", Context.MODE_PRIVATE).edit {
+            putBoolean("autoUpdate", enabled)
+            if (enabled) remove("pending")
+        }
+        automaticDownloads.value = enabled
+        if (enabled) download(context.applicationContext)
+    }
+
     @MainThread
     fun check(context: Context? = null, automatic: Boolean = false) {
         if (mutable.value == UpdateState.Checking || mutable.value is UpdateState.Downloading) return
         val app = context?.applicationContext
         val prefs = app?.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        automaticDownloads.value = prefs?.getBoolean("autoUpdate", false) ?: false
         val now = System.currentTimeMillis()
-        if (automatic && now - (prefs?.getLong("last", 0) ?: 0) in 0 until 6 * 3600000L) return
+        val last = prefs?.getLong("last", 0) ?: 0
+        // Restore pending manual offers after a process restart with fresh release metadata.
+        val restore = mutable.value == UpdateState.Idle && prefs?.getBoolean("pending", false) == true
+        if (automatic && !restore && now - last in 0 until 6 * 3600000L) return
         mutable.value = UpdateState.Checking
         viewModelScope.launch {
             val result = checker(BuildConfig.VERSION_NAME)
-            if (result is UpdateState.Available && app != null) {
-                mutable.value = UpdateState.Downloading(result.tag)
-                try {
-                    val file = withContext(Dispatchers.IO) { prepareUpdate(app, result) }
-                    ready.send(file)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    mutable.value = result.copy(failed = true)
-                    return@launch
+            mutable.value = result
+            if (result is UpdateState.Current || result is UpdateState.Available) {
+                prefs?.edit {
+                    putLong("last", now)
+                    putBoolean("pending", result is UpdateState.Available && !automaticDownloads.value)
                 }
             }
-            if (result is UpdateState.Current || result is UpdateState.Available) {
-                prefs?.edit { putLong("last", now) }
+            if (app != null && automaticDownloads.value) download(app)
+        }
+    }
+
+    @MainThread
+    fun download(context: Context) {
+        val result = mutable.value as? UpdateState.Available ?: return
+        if (result.digest == null) return
+        mutable.value = UpdateState.Downloading(result.tag)
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { prepareUpdate(context, result) }
+                ready.send(file)
+                mutable.value = result.copy(failed = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                mutable.value = result.copy(failed = true)
             }
-            mutable.value = result
         }
     }
 }

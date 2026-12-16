@@ -14,6 +14,26 @@ import org.ownersss.tgws.update.UpdateState
 class AboutScreenTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun manualDownloadNeedsAnExplicitTap() {
+        var downloads = 0
+        val available = UpdateState.Available("v2.0.0", "a".repeat(64))
+        val state = mutableStateOf(AppState(update = available))
+        compose.setContent {
+            ProxyApp(state.value, Actions(
+                downloadUpdate = { downloads++ },
+                setAutoUpdate = { state.value = state.value.copy(autoUpdate = it) }
+            ))
+        }
+        compose.onNodeWithText("Настройки").performClick()
+        val toggle = compose.onNodeWithText("Автообновление")
+        toggle.performScrollTo().assertIsOff().performClick().assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithText("О проекте").performClick()
+        val download = compose.onNodeWithTag("downloadUpdate").performScrollTo()
+        compose.runOnIdle { assertEquals(0, downloads) }
+        download.performClick()
+        compose.runOnIdle { assertEquals(1, downloads) }
+    }
+
     @Test fun manualCheckAndLinksAreIndependentOfProxy() {
         var requests = 0
         var projects = 0

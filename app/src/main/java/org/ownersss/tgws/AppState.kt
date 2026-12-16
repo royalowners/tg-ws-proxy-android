@@ -21,6 +21,7 @@ data class AppState(
     val received: Long = 0L,
     val palette: Palette = Palette.MINT,
     val motion: Boolean = true,
+    val autoUpdate: Boolean = false,
     val update: UpdateState = UpdateState.Idle
 ) {
     val link: String
@@ -54,6 +55,8 @@ data class Actions(
     val generateSecret: () -> String = ::freshSecret,
     val setPalette: (Palette) -> Unit = {},
     val setMotion: (Boolean) -> Unit = {},
+    val setAutoUpdate: (Boolean) -> Unit = {},
+    val downloadUpdate: () -> Unit = {},
     val checkUpdates: () -> Unit = {},
     val openProject: () -> Unit = {},
     val openRelease: (String) -> Unit = {}

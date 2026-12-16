@@ -113,7 +113,7 @@ fun ProxyApp(state: AppState, actions: Actions) {
                         }
                     }
                 }
-                Navigation(page) { page = it }
+                Navigation(page, state.update is org.ownersss.tgws.update.UpdateState.Available) { page = it }
             }
         }
     }
@@ -155,7 +155,7 @@ private fun Header(dark: Boolean, setDark: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun Navigation(page: Page, select: (Page) -> Unit) {
+private fun Navigation(page: Page, updateAvailable: Boolean, select: (Page) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxWidth().background(colors.surfaceContainer).navigationBarsPadding(),
         contentAlignment = Alignment.Center) {
@@ -180,6 +180,9 @@ private fun Navigation(page: Page, select: (Page) -> Unit) {
                                 val stroke = Stroke(if (selected) 2.4f else 1.9f, cap = StrokeCap.Round)
                                 drawPath(path, icon, style = stroke)
                                 if (tab == Page.ABOUT) drawCircle(icon, 9.25f, Offset(12f, 12f), style = stroke)
+                                if (tab == Page.ABOUT && updateAvailable) {
+                                    drawCircle(colors.error, 3.5f, Offset(20f, 4f))
+                                }
                                 if (tab == Page.SETTINGS) {
                                     drawCircle(icon, 2.2f, Offset(14.5f, 6f), style = stroke)
                                     drawCircle(icon, 2.2f, Offset(9.5f, 12f), style = stroke)
