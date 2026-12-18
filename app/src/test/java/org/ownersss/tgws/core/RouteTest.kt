@@ -15,6 +15,7 @@ class RouteTest {
         val key = freshSecret()
         val defaults = EngineConfig()
         val config = defaults.copy(
+            autopilot = System.getenv("TGWS_AUTOPILOT") == "1",
             dcRedirects = if (System.getenv("TGWS_REDIRECT_ALL") == "1")
                 (1..5).associateWith { defaults.dcRedirects.getValue(2) } else defaults.dcRedirects,
             disableSecure = System.getenv("TGWS_PLAIN_CF") == "1"

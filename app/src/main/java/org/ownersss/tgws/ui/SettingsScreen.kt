@@ -94,6 +94,7 @@ internal fun SettingsScreen(state: AppState, actions: Actions, advanced: Boolean
                 actions.setMode(it)
                 if (state.bound) notify("Режим $it выбран. Откройте новую ссылку в Telegram.")
             }
+            AutopilotToggle(state, actions)
             Spacer(Modifier.height(14.dp))
             SectionLabel("Локальный прокси")
             Column(
@@ -142,7 +143,7 @@ internal fun SettingsScreen(state: AppState, actions: Actions, advanced: Boolean
                 !state.idle -> "Чтобы изменить порт или секрет, остановите прокси."
                 invalidPort -> "Укажите порт от 1024 до 65535"
                 editable && invalidSecret -> "Обновите секрет или введите его вручную."
-                else -> "После изменения настроек заново откройте ссылку в Telegram."
+                else -> "После изменения порта или секрета заново откройте ссылку в Telegram."
             }
             Text(hint, Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
                 fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.sp,
@@ -178,6 +179,30 @@ internal fun SettingsScreen(state: AppState, actions: Actions, advanced: Boolean
         secret = it
         editSecret = false
     }
+}
+
+@Composable
+private fun AutopilotToggle(state: AppState, actions: Actions) {
+    val active = state.engine.autopilot
+    var confirm by rememberSaveable(active, state.bound) { mutableStateOf(false) }
+    SettingToggle(
+        "Автопилот", active,
+        { if (state.bound) confirm = true else actions.setAutopilot(it) },
+        "Подбирает адреса Telegram, размер пула и буфер. Управляет разрешённым CFProxy. Результаты — в журнале.",
+        interactive = (state.idle || state.bound) && (state.secret.isNotEmpty() || state.status == Status.ERROR)
+    )
+    if (confirm && state.bound) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(if (active) "Выключить автопилот?" else "Включить автопилот?") },
+        text = { Text("Прокси перезапустится. Повторно добавлять его в Telegram не нужно.") },
+        confirmButton = {
+            TextButton(onClick = {
+                confirm = false
+                actions.setAutopilot(!active)
+            }) { Text("Перезапустить") }
+        },
+        dismissButton = { TextButton({ confirm = false }) { Text("Отмена") } }
+    )
 }
 
 @Composable
@@ -291,7 +316,9 @@ private fun ModePicker(current: ProxyMode, select: (ProxyMode) -> Unit) {
 }
 
 @Composable
-internal fun SettingToggle(title: String, enabled: Boolean, change: (Boolean) -> Unit, detail: String? = null) {
+internal fun SettingToggle(
+    title: String, enabled: Boolean, change: (Boolean) -> Unit, detail: String? = null, interactive: Boolean = true
+) {
     val colors = MaterialTheme.colorScheme
     val position by animateFloatAsState(if (enabled) 1f else 0f, tween(280, easing = bounce), label = "Thumb offset")
     val track by animateColorAsState(if (enabled) colors.primary else colors.surfaceContainerHigh,
@@ -300,7 +327,8 @@ internal fun SettingToggle(title: String, enabled: Boolean, change: (Boolean) ->
         tween(220), label = "Switch thumb")
     Row(
         Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 12.dp).heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(24.dp)).toggleable(enabled, role = Role.Switch, onValueChange = change)
+            .alpha(if (interactive) 1f else .5f)
+            .clip(RoundedCornerShape(24.dp)).toggleable(enabled, enabled = interactive, role = Role.Switch, onValueChange = change)
             .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f).padding(end = 8.dp)) {

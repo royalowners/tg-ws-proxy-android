@@ -25,7 +25,7 @@ internal object EngineSettings {
     private val label = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
     private val separators = Regex("[,;\\s]+")
     private val keys = setOf(
-        "dc_redirects", "pool_size", "fallback_cfproxy", "cfproxy_user_domains",
+        "autopilot", "dc_redirects", "pool_size", "fallback_cfproxy", "cfproxy_user_domains",
         "cfproxy_worker_domains", "cfproxy_h2_media", "force_test_dc", "buffer_kb",
         "buffer_size", "fake_tls_domain", "proxy_protocol", "verbose", "log_max_mb", "log_backups",
         "disable_secure", "cfproxy_tls_only", "cfproxy_user_domain_enabled", "cfproxy_worker_enabled"
@@ -58,6 +58,7 @@ internal object EngineSettings {
         val redirects = JSONObject()
         dcRedirects.forEach { (dc, ip) -> redirects.put(dc.toString(), ip) }
         JSONObject()
+            .put("autopilot", autopilot)
             .put("dc_redirects", redirects)
             .put("pool_size", poolSize)
             .put("fallback_cfproxy", fallbackCfproxy)
@@ -226,6 +227,7 @@ internal object EngineSettings {
         val tlsOnly = flag("cfproxy_tls_only", defaults.cfTlsOnly)
         if (disableSecure && tlsOnly) invalid("cfproxy_tls_only")
         return defaults.copy(
+            autopilot = flag("autopilot", defaults.autopilot),
             dcRedirects = redirects,
             poolSize = number("pool_size", 0..16, defaults.poolSize),
             fallbackCfproxy = flag("fallback_cfproxy", defaults.fallbackCfproxy),

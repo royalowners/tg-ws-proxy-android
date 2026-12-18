@@ -21,15 +21,22 @@ class ServiceTest {
     @Test fun engineEditsAreAppliedAtStartAndLockedWhileRunning() {
         waitFor { state.secret.isNotEmpty() }
         val original = state.engine
-        val config = original.copy(poolSize = 0, fakeTlsDomain = "test.example.org")
+        val config = original.copy(poolSize = 0, fakeTlsDomain = "test.example.org", autopilot = !original.autopilot)
         try {
             assertNull(runBlocking { proxy.saveEngine(config) })
             assertEquals(config, EngineSettings.read(activity.activity.filesDir))
             proxy.start()
             waitFor { state.link.isNotEmpty() }
             assertEquals(config.fakeTlsDomain, state.fakeTlsDomain)
+            assertEquals(config.autopilot, state.engine.autopilot)
             assertNotNull(runBlocking { proxy.saveEngine(original) })
             assertEquals(config, EngineSettings.read(activity.activity.filesDir))
+            val link = state.link
+            val started = state.startedAt
+            proxy.setAutopilot(!config.autopilot)
+            waitFor { state.status == Status.RUNNING && state.startedAt > started }
+            assertEquals(link, state.link)
+            assertEquals(config.copy(autopilot = !config.autopilot), EngineSettings.read(activity.activity.filesDir))
         } finally {
             proxy.stop()
             waitFor { state.status == Status.STOPPED || state.status == Status.ERROR }
@@ -42,8 +49,11 @@ class ServiceTest {
         val args = androidx.test.platform.app.InstrumentationRegistry.getArguments()
         org.junit.Assume.assumeTrue(args.getString("live") == "1")
         waitFor { state.secret.isNotEmpty() }
-        proxy.start()
+        val original = state.engine
+        val pilot = args.getString("autopilot") == "1"
         try {
+            if (pilot) assertNull(runBlocking { proxy.saveEngine(original.copy(autopilot = true)) })
+            proxy.start()
             waitFor { state.status == Status.RUNNING }
             var bytes = 0
             val routes = mutableListOf(2 to true, 4 to false)
@@ -58,9 +68,11 @@ class ServiceTest {
                     assertTrue(state.logs.toString(), state.logs.any { it.contains("DC$dc · WebSocket") })
             }
             waitFor { state.sent >= 94 && state.received >= bytes }
+            if (pilot) assertTrue(state.logs.toString(), state.logs.any { "Автопилот · DC" in it })
         } finally {
             proxy.stop()
             waitFor { state.status == Status.STOPPED }
+            if (pilot) assertNull(runBlocking { proxy.saveEngine(original) })
         }
     }
 
@@ -89,13 +101,16 @@ class ServiceTest {
         val wireless = android.net.NetworkCapabilities.TRANSPORT_WIFI
         val mobile = android.net.NetworkCapabilities.TRANSPORT_CELLULAR
         waitFor { state.secret.isNotEmpty() && onTransport(wireless) }
-        proxy.start()
+        val original = state.engine
         try {
+            assertNull(runBlocking { proxy.saveEngine(original.copy(autopilot = true)) })
+            proxy.start()
             waitFor { state.status == Status.RUNNING }
             val since = state.startedAt
             probe()
             for (type in listOf(mobile, wireless)) {
                 val previous = cm.activeNetwork
+                val warmups = state.logs.count { it.contains("начальный буфер") }
                 val count = state.logs.count { it.contains("Сеть изменилась") }
                 wifi(type == wireless)
                 waitFor {
@@ -103,12 +118,14 @@ class ServiceTest {
                         state.logs.count { it.contains("Сеть изменилась") } > count
                 }
                 probe()
+                assertTrue(state.logs.count { it.contains("начальный буфер") } > warmups)
                 assertEquals(since, state.startedAt)
             }
         } finally {
             wifi(true)
             proxy.stop()
             waitFor { state.status == Status.STOPPED }
+            assertNull(runBlocking { proxy.saveEngine(original) })
         }
     }
 

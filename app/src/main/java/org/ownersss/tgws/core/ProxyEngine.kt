@@ -167,11 +167,15 @@ class ProxyEngine internal constructor(
         previous.close()
     }
 
-    private fun Socket.configure() {
+    private fun Socket.configure(kb: Int) {
         tcpNoDelay = true
         keepAlive = true
-        sendBufferSize = config.bufferKb * 1024
-        receiveBufferSize = config.bufferKb * 1024
+        setBuffers(kb)
+    }
+
+    private fun Socket.setBuffers(kb: Int) {
+        sendBufferSize = kb * 1024
+        receiveBufferSize = kb * 1024
     }
 
     private inner class Session(
@@ -226,6 +230,8 @@ class ProxyEngine internal constructor(
 
         private var connectingSince = 0L
         private var firstResponse = true
+        private var bufferTrial: BufferTuner.Trial? = null
+        private var bufferKb = config.bufferKb
 
         private fun connected(name: String) {
             log("DC$id · $name · подключение ${elapsedMs() - connectingSince} мс")
@@ -237,13 +243,28 @@ class ProxyEngine internal constructor(
                 log("DC$id · первый ответ через ${elapsedMs() - connectingSince} мс от начала подключения")
             }
             if (up > 0) stats.add("bytes_up", up)
-            if (down > 0) stats.add("bytes_down", down)
+            if (down > 0) {
+                stats.add("bytes_down", down)
+                bufferTrial?.receive(down)?.let { kb ->
+                    try {
+                        socket.setBuffers(kb)
+                        (upstream as? Socket)?.setBuffers(kb)
+                    } catch (_: IOException) {
+                        // Socket tuning must never interrupt an active transfer.
+                        bufferTrial = null
+                    }
+                }
+            }
             trace?.record(up, down)
             traffic(up, down)
         }
 
         private suspend fun bridge() {
-            socket.configure()
+            owner.routes.bufferTuner()?.let { tuner ->
+                bufferKb = tuner.size
+                bufferTrial = tuner.Trial()
+            }
+            socket.configure(bufferKb)
             socket.soTimeout = 10_000
             try {
                 val source = socket.source().buffer()
@@ -283,18 +304,16 @@ class ProxyEngine internal constructor(
             }
             if (config.fallbackCfproxy && !test) {
                 currentCoroutineContext().ensureActive()
-                if (media && config.h2Media && routes.prefersTls()) {
-                    val channel = owner.h2.open(id, routes.candidates(id))
-                    if (channel != null) {
+                when (val channel = routes.fallback(id, media, owner.h2)) {
+                    is H2Channel -> {
                         if (!claim(channel)) return
-                        routes.remember(id, channel.domain)
                         stats.count("h2")
                         connected("HTTP/2")
                         channel.bridge(local, transport, ::record, ::close)
                         return
                     }
+                    is WsLink -> if (useWs(channel, "CF WebSocket", "cf")) return
                 }
-                if (useWs(routes.cloudflare(id), "CF WebSocket", "cf")) return
             }
             currentCoroutineContext().ensureActive()
             direct(address)
@@ -341,7 +360,7 @@ class ProxyEngine internal constructor(
                 return@coroutineScope
             }
             val output = try {
-                remote.configure()
+                remote.configure(bufferKb)
                 remote.connect(InetSocketAddress(address, 443), 5000)
                 remote.sink().buffer().apply {
                     timeout().timeout(30, SECONDS)
@@ -358,7 +377,7 @@ class ProxyEngine internal constructor(
             launch {
                 try {
                     val input = remote.getInputStream()
-                    val buffer = ByteArray(minOf(config.bufferKb * 1024, 65536))
+                    val buffer = ByteArray(minOf(bufferKb * 1024, 65536))
                     while (isActive) {
                         val n = input.read(buffer)
                         if (n < 0) break

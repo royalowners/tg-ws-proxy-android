@@ -146,7 +146,7 @@ class ProxyEngineTest {
         }
     }
 
-    private fun relayResponse(echo: ByteArray, observed: Buffer = Buffer()) =
+    private fun relayResponse(echo: ByteArray, observed: Buffer = Buffer(), frames: Int = 1) =
         MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
             var input: Cipher? = null
             lateinit var output: Cipher
@@ -158,10 +158,42 @@ class ProxyEngineTest {
                     output = ctr(data, null, true)
                 } else {
                     observed.write(input!!.update(data))
-                    webSocket.send(output.update(echo).toByteString())
+                    repeat(frames) { i ->
+                        if (i > 0) Thread.sleep(140)
+                        if (!webSocket.send(output.update(echo).toByteString())) return
+                    }
                 }
             }
         })
+
+    @Test fun pilotCompletesBufferTrialDuringContinuousWebSocketTransfer() = runBlocking {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val port = ServerSocket(0, 1, loopback).use { it.localPort }
+        val frame = Buffer().writeIntLe(49152).write(ByteArray(49152) { 7 }).readByteArray()
+        val selected = CountDownLatch(1)
+        val config = EngineConfig(autopilot = true, poolSize = 0, fallbackCfproxy = false)
+        MockWebServer().use { server ->
+            server.enqueue(relayResponse(frame, frames = 25))
+            server.start(loopback, 0)
+            val proxy = ProxyEngine(port, secret, {
+                if (it.contains("выбран буфер")) selected.countDown()
+            }, { _, _ -> }, config) { "ws://127.0.0.1:${server.port}/apiws" }
+            try {
+                proxy.start()
+                Socket(loopback, port).use { socket ->
+                    socket.soTimeout = 8_000
+                    val input = DataInputStream(socket.getInputStream())
+                    val request = Buffer().writeIntLe(8).writeLong(42).readByteArray()
+                    assertArrayEquals(frame, TestClient(secret, framed = false).exchange(socket, input, request))
+                    repeat(24) { input.readFully(ByteArray(frame.size)) }
+                    assertTrue(selected.await(1, TimeUnit.SECONDS))
+                }
+                assertEquals(1, server.requestCount)
+            } finally {
+                proxy.stop()
+            }
+        }
+    }
 
     @Test fun switchDdToEeAndBackWithoutRestart() = runBlocking {
         val loopback = InetAddress.getByName("127.0.0.1")

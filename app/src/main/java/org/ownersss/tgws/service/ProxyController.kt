@@ -65,6 +65,21 @@ object ProxyController {
 
     suspend fun saveEngine(config: EngineConfig): String? = settingsLock.withLock {
         if (!state.value.idle) return@withLock "Сначала остановите прокси"
+        persistEngine(config)
+    }
+
+    fun setAutopilot(enabled: Boolean) = configure {
+        val before = state.value
+        if ((!before.idle && !before.bound) || before.engine.autopilot == enabled) return@configure
+        // Commit first so a failed write leaves the running proxy untouched.
+        val error = persistEngine(before.engine.copy(autopilot = enabled))
+        if (error != null) {
+            log(error)
+            android.widget.Toast.makeText(app, error, android.widget.Toast.LENGTH_LONG).show()
+        } else if (before.bound) restart()
+    }
+
+    private suspend fun persistEngine(config: EngineConfig): String? =
         // A rotation must not leave the UI and the committed file out of sync.
         withContext(NonCancellable + Dispatchers.Main.immediate) {
             try {
@@ -82,7 +97,6 @@ object ProxyController {
                 "Не удалось сохранить engine.json"
             }
         }
-    }
 
     private fun configure(action: suspend () -> Unit) {
         scope.launch {

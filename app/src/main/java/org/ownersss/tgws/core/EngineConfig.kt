@@ -23,7 +23,8 @@ data class EngineConfig(
     val logMaxMb: Int = 0,
     val logBackups: Int = 1,
     val cfDomainsEnabled: Boolean = true,
-    val workerDomainsEnabled: Boolean = true
+    val workerDomainsEnabled: Boolean = true,
+    val autopilot: Boolean = false
 ) {
     val effectiveCfDomains get() = if (cfDomainsEnabled) cfDomains else emptyList()
     val effectiveWorkerDomains get() = if (workerDomainsEnabled) workerDomains else emptyList()

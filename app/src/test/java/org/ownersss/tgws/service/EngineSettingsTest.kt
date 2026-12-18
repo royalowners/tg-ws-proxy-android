@@ -34,6 +34,23 @@ class EngineSettingsTest {
         assertTrue(EngineSettings.parse("""{"dc_redirects": {}}""").dcRedirects.isEmpty())
     }
 
+    @Test fun autopilotIsOptInAndPreservesManualOptions() {
+        val previous = EngineSettings.parse("""{"pool_size":0,"cfproxy_tls_only":true}""")
+        assertFalse(previous.autopilot)
+        val enabled = previous.copy(autopilot = true)
+        EngineSettings.save(folder.root, enabled)
+        assertEquals(enabled, EngineSettings.read(folder.root))
+        val exported = EngineSettings.encode(enabled)
+        assertEquals(enabled, EngineSettings.decode(exported.byteInputStream(), allowTray = true))
+        // Android overwrite is covered by ServiceTest. Windows renameTo cannot replace a file.
+        val disabled = folder.newFolder("disabled")
+        EngineSettings.save(disabled, enabled.copy(autopilot = false))
+        assertEquals(previous, EngineSettings.read(disabled))
+        assertThrows(InvalidEngineSettings::class.java) {
+            EngineSettings.parse("""{"autopilot":"true"}""")
+        }
+    }
+
     @Test fun loadsPrivateConfigAndNormalizesDomainLists() {
         folder.newFile("engine.json").writeText("""
             {

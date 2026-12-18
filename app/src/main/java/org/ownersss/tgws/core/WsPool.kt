@@ -11,6 +11,7 @@ internal class WsPool(
     private val capacity: Int,
     private val lifetimeMs: Long,
     private val clock: () -> Long = ::elapsedMs,
+    private val tuner: PoolTuner? = null,
     private val connect: suspend () -> WsLink?
 ) : Closeable {
     private class Entry(val link: WsLink, val createdAt: Long)
@@ -23,7 +24,10 @@ internal class WsPool(
         while (isActive) {
             val deficit = synchronized(this@WsPool) {
                 prune()
-                capacity - idle.size
+                tuner?.idle()
+                val desired = tuner?.size ?: capacity
+                while (idle.size > desired) idle.removeFirst().link.close()
+                desired - idle.size
             }
             if (deficit > 0 && clock() >= nextAttempt) {
                 val connected = coroutineScope {
@@ -32,6 +36,7 @@ internal class WsPool(
                             val link = connect() ?: return@async false
                             synchronized(this@WsPool) {
                                 if (isActive && !closed && link.ready) {
+                                    tuner?.ready()
                                     idle.addLast(Entry(link, clock()))
                                     true
                                 } else {
@@ -66,8 +71,9 @@ internal class WsPool(
         if (closed) return null
         prune()
         val link = idle.pollFirst()?.link
+        tuner?.take(link != null)
         warmup()
-        if (link != null) refill.trySend(Unit)
+        if (link != null || tuner != null) refill.trySend(Unit)
         return link
     }
 

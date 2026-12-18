@@ -195,7 +195,9 @@ private fun EngineConfig.fields(): List<Field> = buildList {
     domains("Cloudflare Workers", workerDomains, "Отключены") { copy(workerDomains = listOf(it)) }
     for (dc in DC_DEFAULT_IPS.keys) {
         val ip = dcRedirects[dc].orEmpty()
-        add(Field(GroupId.DC, "DC $dc", ip, "IPv4 для WebSocket. Очистите поле для подключения через DNS.",
+        add(Field(GroupId.DC, "DC $dc", ip,
+            if (autopilot) "Автопилот сравнит этот IPv4 с адресами Telegram из DNS. Можно оставить поле пустым."
+            else "IPv4 для WebSocket. Очистите поле для подключения через DNS.",
             summary = ip.ifEmpty { "DNS" }) {
             copy(dcRedirects = if (it.isBlank()) dcRedirects - dc else dcRedirects + (dc to it.trim()))
         })
@@ -225,15 +227,21 @@ private fun EngineForm(config: EngineConfig, update: (EngineConfig) -> Unit, loa
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
         Group("Маршрутизация") {
+            if (config.autopilot) Text(
+                "Автопилот временно подбирает буфер и размер включённого пула. После отключения вернутся указанные здесь значения.",
+                modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             SettingToggle("CFProxy", config.fallbackCfproxy, { update(config.copy(fallbackCfproxy = it)) },
-                "Резервное подключение через Cloudflare")
+                if (config.autopilot) "Разрешить автопилоту использовать CFProxy и временно отключать его при сбоях"
+                else "Резервное подключение через Cloudflare")
             fields.filter { it.group == GroupId.DOMAINS }.forEach { FieldRow(it) }
             if (config.cfDomains.isNotEmpty()) SettingToggle("Использовать свои домены", config.cfDomainsEnabled,
                 { update(config.copy(cfDomainsEnabled = it)) }, "При отключении домены выбираются автоматически")
             if (config.workerDomains.isNotEmpty()) SettingToggle("Использовать Workers", config.workerDomainsEnabled,
                 { update(config.copy(workerDomainsEnabled = it)) }, "Работают независимо от CFProxy")
             SettingToggle("HTTP/2 для медиа", config.h2Media, { update(config.copy(h2Media = it)) },
-                "Для передачи файлов через CFProxy с TLS")
+                if (config.autopilot) "Разрешить автопилоту сравнивать HTTP/2 и WebSocket через CFProxy"
+                else "Для передачи файлов через CFProxy с TLS")
             SettingToggle("Только TLS", config.cfTlsOnly, {
                 update(config.copy(cfTlsOnly = it, disableSecure = false))
             }, "Запретить CFProxy и Workers переходить на соединение без TLS")

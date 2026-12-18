@@ -18,9 +18,32 @@ class ProxyAppTest {
         compose.onNodeWithText(label).performScrollTo().performClick()
     }
 
+    @Test fun autopilotConfirmsOnlyWhenRunningAndKeepsTelegramLink() {
+        val state = mutableStateOf(initial)
+        compose.setContent {
+            ProxyApp(state.value, Actions(setAutopilot = { enabled ->
+                state.value = state.value.copy(engine = state.value.engine.copy(autopilot = enabled))
+            }))
+        }
+        compose.onNodeWithText("Настройки").performClick()
+        val toggle = compose.onNodeWithText("Автопилот")
+        toggle.assertIsOff().performClick()
+        toggle.assertIsOn()
+        compose.runOnIdle { state.value = state.value.copy(status = Status.RUNNING) }
+        toggle.performClick()
+        compose.onNodeWithText("Отмена").performClick()
+        toggle.assertIsOn().performClick()
+        compose.onNodeWithText("Перезапустить").performClick()
+        toggle.assertIsOff()
+        compose.runOnIdle { assertEquals(initial.copy(status = Status.RUNNING).link, state.value.link) }
+        compose.runOnIdle { state.value = state.value.copy(status = Status.STARTING) }
+        toggle.assertIsNotEnabled()
+    }
+
     @Test fun advancedDraftValidatesAndApplies() {
         var saved = initial.engine
-        compose.setContent { ProxyApp(initial, Actions(saveEngine = { saved = it; null })) }
+        val current = initial.copy(engine = initial.engine.copy(autopilot = true))
+        compose.setContent { ProxyApp(current, Actions(saveEngine = { saved = it; null })) }
         compose.onNodeWithText("Настройки").performClick()
         click("Расширенные настройки")
         click("Пул соединений")
@@ -30,7 +53,7 @@ class ProxyAppTest {
         compose.onNode(hasSetTextAction()).performTextReplacement("3")
         compose.onNodeWithText("Готово").performClick()
         compose.onNodeWithText("Сохранить").performClick()
-        compose.runOnIdle { assertEquals(3, saved.poolSize) }
+        compose.runOnIdle { assertEquals(current.engine.copy(poolSize = 3), saved) }
         compose.onNodeWithText("Расширенные настройки").assertExists()
         compose.onNodeWithText("Диагностика").assertDoesNotExist()
     }

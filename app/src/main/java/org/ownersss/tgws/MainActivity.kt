@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
         stop = controller::stop,
         save = controller::save,
         saveEngine = controller::saveEngine,
+        setAutopilot = controller::setAutopilot,
         setDark = controller::setDark,
         clearLogs = controller::clearLogs,
         setMode = controller::setMode,

@@ -40,6 +40,14 @@ internal class WsRoutes(
         val preference = CfPreference(options)
         val workerPreference = CfPreference(options)
         val retryAt = ConcurrentHashMap<String, Long>()
+        val pilots = ConcurrentHashMap<String, Autopilot>()
+        val addresses = ConcurrentHashMap<String, DcSelection>()
+        val cfHealth = ConcurrentHashMap<String, CfHealth>()
+        val buffers = if (options.autopilot) BufferTuner { kb ->
+            if (active) log("Автопилот · по скорости загрузки выбран буфер $kb КБ")
+        } else null
+        private val rankings = ConcurrentHashMap<String, BackupRanking>()
+        fun ranking(key: String) = if (options.autopilot) rankings.getOrPut(key) { BackupRanking() } else null
         private val pools = mutableMapOf<String, WsPool>()
         // Each warm-up can race two handshakes. Keep dispatcher slots available
         // for foreground connections even with all six DCs at the largest size.
@@ -50,7 +58,10 @@ internal class WsRoutes(
         @Synchronized fun pool(key: String, worker: Boolean, connect: suspend () -> WsLink?): WsPool? {
             if (!active || target != null || poolSize == 0) return null
             return pools.getOrPut(key) {
-                WsPool(scope, if (worker) 1 else poolSize, if (worker) 100_000 else 120_000) {
+                val tuner = if (options.autopilot && !worker) PoolTuner { size ->
+                    if (active) log("Автопилот · $key · размер пула $size")
+                } else null
+                WsPool(scope, if (worker) 1 else poolSize, if (worker) 100_000 else 120_000, tuner = tuner) {
                     warmups.withPermit { if (active) connect() else null }
                 }
             }
@@ -101,6 +112,7 @@ internal class WsRoutes(
         }
 
         override fun close() {
+            addresses.values.forEach { it.close() }
             val stale = synchronized(this) {
                 (pools.values.toList() + pending.toList()).also { pools.clear(); pending.clear() }
             }
@@ -109,15 +121,23 @@ internal class WsRoutes(
     }
 
     private fun officialPool(net: Network, dc: Int, media: Boolean, test: Boolean) =
-        if (options.dcRedirects[dc] == null) null else net.pool("ws:$dc:$media:$test", false) {
+        if (options.dcRedirects[dc] == null) null else net.pool(
+            "DC$dc · " + (if (media) "медиа" else "сообщения") + (if (test) " · тест" else ""), false
+        ) {
             direct(net, dc, media, test, warming = true)
         }
 
     private fun workerPool(net: Network, dc: Int, dst: String) =
         net.pool("worker:$dc:$dst", true) { connectWorker(net, dc, dst, warming = true) }
 
+    fun bufferTuner() = network?.buffers
+
     fun warmup() {
         val net = network ?: return
+        if (options.autopilot) {
+            val pool = if (poolSize == 0) "выключен" else "1–4 соединения по нагрузке"
+            log("Автопилот · пул $pool · начальный буфер 256 КБ")
+        }
         if (target != null || poolSize == 0) return
         val destinations = if (options.forceTestDc) DC_TEST_IPS else DC_DEFAULT_IPS
         for ((dc, dst) in destinations) {
@@ -161,7 +181,19 @@ internal class WsRoutes(
             }
             val hasBackup = workers.isNotEmpty() || (!test && options.fallbackCfproxy)
             val dnsTimeout = if (!warming && hasBackup && target == null) 2_000L else 4_000L
-            val link = if (address != null && target == null) {
+            val link = if (options.autopilot && !test && target == null) {
+                val picker = net.addresses.getOrPut("$dc:$media:$host") {
+                    DcSelection(scope, address) {
+                        Dns.SYSTEM.lookup(host).mapNotNull { it.hostAddress }
+                    }
+                }
+                picker.connect(dial = { ip ->
+                    attempt(ip, if (ip == address) (if (warming) 8_000L else 3_500L) else dnsTimeout)
+                }) { ip, ms ->
+                    val kind = if (media) "медиа" else "сообщения"
+                    if (net.active) log("Автопилот · DC$dc · $kind · $ip · $ms мс")
+                }
+            } else if (address != null && target == null) {
                 firstConnected(
                     delayMs = if (warming) 750L else 250L,
                     preferred = { attempt(address, if (warming) 8_000 else 3_500) },
@@ -186,9 +218,12 @@ internal class WsRoutes(
 
     private suspend fun connectWorker(net: Network, dc: Int, dst: String, warming: Boolean): WsLink? {
         val deadline = elapsedMs() + if (warming) 8_000L else 6_000L
-        for (name in limits.available(workers)) {
+        val ranking = net.ranking("worker:$dc:$dst")
+        val available = limits.available(workers)
+        for (name in ranking?.order(available) ?: available) {
             if (!net.active) return null
             if (deadline <= elapsedMs()) return null
+            val started = elapsedMs()
             val link = net.workerPreference.worker(attempt = dial@{ tls, failed ->
                 val remaining = deadline - elapsedMs()
                 if (remaining <= 0L || !net.active) return@dial null
@@ -200,33 +235,58 @@ internal class WsRoutes(
                 limits.failed(name, it.status)
                 if (!warming) log("DC$dc · Worker: ${it.status?.let { code -> "HTTP $code" } ?: webSocketFailure(it.error)}")
             }
+            ranking?.record(name, link?.let { elapsedMs() - started })
             if (link != null) return link
         }
         return null
     }
 
-    fun candidates(dc: Int): List<String> =
-        if (target != null || !options.fallbackCfproxy) emptyList()
-        else network?.balancer?.candidates(dc, domains()).orEmpty()
-
-    fun remember(dc: Int, domain: String) {
-        network?.balancer?.remember(dc, domain)
+    suspend fun fallback(dc: Int, media: Boolean, h2: H2Pool): Closeable? {
+        val net = network ?: return null
+        if (target != null || !options.fallbackCfproxy || options.forceTestDc) return null
+        if (!options.autopilot) return openFallback(net, dc, media, h2)
+        val health = net.cfHealth.getOrPut("$dc:$media") { CfHealth() }
+        if (!health.begin()) return null
+        var success: Boolean? = null
+        try {
+            return openFallback(net, dc, media, h2).also { success = it != null }
+        } finally {
+            health.finish(success)?.let { if (net.active) log("Автопилот · DC$dc · CFProxy · $it") }
+        }
     }
 
-    fun prefersTls() = network?.preference?.tlsFirst() == true
+    private suspend fun openFallback(net: Network, dc: Int, media: Boolean, h2: H2Pool): Closeable? {
+        if (!media || !options.h2Media || !net.preference.tlsFirst()) return cloudflare(net, dc)
+        suspend fun http2(): H2Channel? {
+            if (!net.active) return null
+            return h2.open(dc, net.balancer.candidates(dc, domains()))
+        }
+        val winner = if (options.autopilot) {
+            val pilot = net.pilots.getOrPut("media:$dc") { Autopilot() }
+            pilot.media(::http2, { beforePlain -> cloudflare(net, dc, beforePlain) }) { ws, ms ->
+                val type = if (ws) "WebSocket" else "HTTP/2"
+                if (net.active) log("Автопилот · DC$dc · медиа CFProxy · $type · $ms мс")
+            }
+        } else http2() ?: cloudflare(net, dc)
+        if (winner is H2Channel) net.balancer.remember(dc, winner.domain)
+        return winner
+    }
 
-    suspend fun cloudflare(dc: Int): WsLink? {
-        val net = network ?: return null
-        if (target != null || !options.fallbackCfproxy) return null
+    private suspend fun cloudflare(net: Network, dc: Int, beforePlain: suspend () -> Unit = {}): WsLink? {
         val timeouts = longArrayOf(3_000, 3_000, 5_000, 5_000, 10_000)
         val deadline = elapsedMs() + 12_000
         val names = domains()
-        val secure = net.balancer.candidates(dc, names).iterator()
-        val plain = net.plainBalancer.candidates(dc, names).iterator()
+        fun candidates(tls: Boolean, balancer: Balancer): Iterator<String> {
+            val available = balancer.candidates(dc, names)
+            return (net.ranking("cf:$dc:$tls")?.order(available) ?: available).iterator()
+        }
+        val secure = candidates(true, net.balancer)
+        val plain = candidates(false, net.plainBalancer)
         val first = net.preference.initialTls(names.size == 1, secure.hasNext(), plain.hasNext())
         var timeoutCount = 0
         while (timeoutCount < timeouts.size) {
             val tls = net.preference.tls(first, timeoutCount)
+            if (!tls) beforePlain()
             val candidates = if (tls) secure else plain
             if (!candidates.hasNext()) break
             val name = candidates.next()
@@ -238,11 +298,13 @@ internal class WsRoutes(
             try {
                 val url = HttpUrl.Builder().scheme(if (tls) "https" else "http")
                     .host("kws$dc.$name").addPathSegment("apiws").build()
+                val started = elapsedMs()
                 val link = net.dial(url.toString(), minOf(remaining, timeouts[timeoutCount])) {
                     timedOut = it.error is SocketTimeoutException
                     if (timedOut) timeoutCount++
                     log("DC$dc · CF WebSocket: ${webSocketFailure(it.error)}")
                 }
+                net.ranking("cf:$dc:$tls")?.record(name, link?.let { elapsedMs() - started })
                 if (link != null) {
                     net.preference.success(tls)
                     balancer.remember(dc, name)

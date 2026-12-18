@@ -61,5 +61,6 @@ data class Actions(
     val downloadUpdate: () -> Unit = {},
     val checkUpdates: () -> Unit = {},
     val openProject: () -> Unit = {},
-    val saveEngine: suspend (EngineConfig) -> String? = { null }
+    val saveEngine: suspend (EngineConfig) -> String? = { null },
+    val setAutopilot: (Boolean) -> Unit = {}
 )
